@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>E&P Portfolio Viewer - Core Världen</title>
-    <link rel="stylesheet" href="/static/style.css?v=28" />
+    <link rel="stylesheet" href="/static/style.css?v=29" />
     <link rel="icon" href="/static/epicon.png" type="image/png" />
   </head>
   <body>
@@ -491,7 +491,7 @@
           {
             margin: { t: 10, r: 20, b: 35, l: 50 },
             showlegend: true,
-            legend: { orientation: "v", x: 1.02, y: 0.5, xanchor: "left", yanchor: "middle" },
+            legend: window.innerWidth < 720 ? { orientation: "h", x: 0, y: -0.15, xanchor: "left", yanchor: "top" } : { orientation: "v", x: 1.02, y: 0.5, xanchor: "left", yanchor: "middle" },
             xaxis: { showgrid: false },
             yaxis: { showgrid: false, ticksuffix: "%" },
           },
@@ -512,7 +512,7 @@
               {
                 margin: { t: 10, r: 20, b: 35, l: 50 },
                 showlegend: true,
-                legend: { orientation: "v", x: 1.02, y: 0.5, xanchor: "left", yanchor: "middle" },
+                legend: window.innerWidth < 720 ? { orientation: "h", x: 0, y: -0.15, xanchor: "left", yanchor: "top" } : { orientation: "v", x: 1.02, y: 0.5, xanchor: "left", yanchor: "middle" },
                 xaxis: { showgrid: false },
                 yaxis: { showgrid: false, ticksuffix: "%" },
               },

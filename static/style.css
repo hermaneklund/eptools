@@ -2841,3 +2841,235 @@ th {
   font-weight: 500;
   margin-left: 4px;
 }
+
+/* ==========================================================================
+   Mobile / tablet
+   Focus: Dashboard, module pages (Core Sverige, Edge, Core Världen,
+   Alternativa, Fixed Income) and Taggar.
+   ========================================================================== */
+
+@media (min-width: 601px) and (max-width: 980px) {
+  .model-dashboard-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  /* Wide tables scroll inside their card instead of widening the page. */
+  .table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
+  }
+
+  /* Dashboard holding cards stay fixed-width columns, no scrolling needed. */
+  .model-dashboard-grid .table-wrap {
+    overflow-x: hidden;
+  }
+
+  /* Keep the first column (name/label) visible while scrolling sideways. */
+  .dashboard-perf-table .perf-label-col,
+  .core-sv-compact table th:first-child,
+  .core-sv-compact table td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--panel);
+    box-shadow: 1px 0 0 var(--border);
+  }
+
+  .dashboard-perf-table thead .perf-label-col,
+  .core-sv-compact table thead th:first-child {
+    background: #f8fafc;
+    z-index: 3;
+  }
+
+  .core-sv-compact table tr.kassa-row td:first-child {
+    background: #fafbfc;
+  }
+
+  /* Dashboard YTD table: let columns size to content and scroll. */
+  .dashboard-perf-table {
+    table-layout: auto;
+    min-width: 560px;
+  }
+
+  .dashboard-perf-table .perf-label-col {
+    width: auto;
+  }
+
+  /* Taggar: the layout grid reserved an empty 320px side column. */
+  .taggar-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .taggar-main {
+    min-width: 0;
+  }
+
+  /* Module page side charts (sector / utveckling) stack. */
+  .core-sv-side-charts {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .core-sv-side-charts > div {
+    max-width: 100% !important;
+  }
+
+  .chart-controls.minimalist {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  /* Fixed Income header stats. */
+  .fi-header-row {
+    flex-direction: column;
+    align-items: stretch;
+    margin-bottom: 20px;
+    padding-bottom: 16px;
+  }
+
+  .fi-stat {
+    min-width: 0;
+    flex: 1 1 160px;
+  }
+}
+
+@media (max-width: 720px) {
+  .logo-wrap {
+    margin-top: 4px;
+    margin-bottom: 20px;
+  }
+
+  .logo {
+    width: 45%;
+  }
+
+  .menu-button {
+    left: 8px;
+    top: 8px;
+    background: rgba(246, 247, 248, 0.92);
+  }
+
+  .sheet {
+    border-radius: 12px;
+    padding: 10px;
+  }
+
+  .dash-card {
+    padding: 10px;
+  }
+
+  table {
+    font-size: 13px;
+  }
+
+  th,
+  td {
+    padding: 8px 8px;
+  }
+
+  .dashboard-holdings-table th,
+  .dashboard-holdings-table td {
+    padding: 6px 8px;
+  }
+
+  /* Dashboard: full-width action buttons. */
+  .dashboard-under-modules {
+    margin-top: 4px;
+  }
+
+  .dashboard-actions {
+    flex-direction: column;
+    width: 100%;
+  }
+
+  .dashboard-actions form,
+  .dashboard-actions .sidebar-button {
+    width: 100%;
+  }
+
+  .dashboard-actions .sidebar-button {
+    padding: 12px;
+    font-size: 13px;
+  }
+
+  /* Module pages. */
+  .model-header-row {
+    margin-bottom: 8px;
+  }
+
+  .model-switch-link {
+    right: 4px;
+    font-size: 20px;
+    padding: 6px;
+  }
+
+  .core-sv-compact {
+    margin-bottom: 12px;
+  }
+
+  .range-button {
+    padding: 6px 10px;
+  }
+
+  .action-add-form input,
+  .action-add-form button {
+    flex: 1 1 140px;
+  }
+
+  /* Reweight popover would be clipped by the scrolling table: pin it to the
+     bottom of the screen instead. */
+  .reweight-popover {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: auto;
+    bottom: 16px;
+    transform: none;
+    justify-content: center;
+    padding: 10px;
+    z-index: 100;
+  }
+
+  .reweight-inline-form.open .reweight-popover {
+    display: flex;
+  }
+
+  .reweight-target-input {
+    flex: 1 1 auto;
+  }
+
+  .reweight-arrow {
+    width: 26px;
+    height: 26px;
+  }
+
+  /* Taggar. */
+  .taggar-missing-grid {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .taggar-edit,
+  .taggar-save-row,
+  .taggar-delete,
+  .taggar-add {
+    padding: 6px 10px;
+  }
+
+  .taggar-row.editing .cell-edit {
+    min-width: 110px;
+  }
+
+  /* iOS Safari zooms the page when focusing inputs smaller than 16px. */
+  input[type="text"]:not(.perf-inline-input),
+  input[type="number"],
+  input[type="date"],
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
