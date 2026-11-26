@@ -1,0 +1,78 @@
+      <section class="sheet core-sv-secondary" id="loggbok">
+        <details class="policy-panel secondary-toggle" open>
+          <summary>Loggbok{% if loggbok_rows %} ({{ loggbok_rows|length }}){% endif %}</summary>
+          <div class="policy-panel-body">
+            <form method="post" action="/loggbok-save" class="loggbok-add-form">
+              <input type="hidden" name="model" value="{{ loggbok_model }}" />
+              <input type="date" name="datum" class="loggbok-date" required />
+              <input type="text" name="ide" placeholder="Idé" class="loggbok-ide" required />
+              <textarea name="kommentar" placeholder="Kommentar" rows="2" class="loggbok-kommentar"></textarea>
+              <button type="submit">Lägg till</button>
+            </form>
+            {% if loggbok_rows %}
+              <div class="table-wrap">
+                <table class="loggbok-table">
+                  <thead>
+                    <tr>
+                      <th class="loggbok-col-datum">Datum</th>
+                      <th class="loggbok-col-ide">Idé</th>
+                      <th>Kommentar</th>
+                      <th class="loggbok-col-actions"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {% for row in loggbok_rows %}
+                      <tr class="loggbok-row" data-id="{{ row.id }}">
+                        <td class="loggbok-col-datum">
+                          <span class="lb-view">{{ row.datum }}</span>
+                          <input class="lb-edit" type="date" name="datum" value="{{ row.datum }}" form="lb-form-{{ row.id }}" required />
+                        </td>
+                        <td class="loggbok-col-ide">
+                          <span class="lb-view">{{ row.ide }}</span>
+                          <input class="lb-edit" type="text" name="ide" value="{{ row.ide }}" form="lb-form-{{ row.id }}" />
+                        </td>
+                        <td>
+                          <span class="lb-view lb-text">{{ row.kommentar }}</span>
+                          <textarea class="lb-edit" name="kommentar" rows="3" form="lb-form-{{ row.id }}">{{ row.kommentar }}</textarea>
+                        </td>
+                        <td class="loggbok-col-actions table-actions-cell">
+                          <form method="post" action="/loggbok-save" id="lb-form-{{ row.id }}">
+                            <input type="hidden" name="model" value="{{ loggbok_model }}" />
+                            <input type="hidden" name="id" value="{{ row.id }}" />
+                          </form>
+                          <button type="button" class="taggar-edit lb-view lb-edit-btn" title="Redigera">✎</button>
+                          <button type="submit" class="taggar-save-row lb-edit" form="lb-form-{{ row.id }}">Spara</button>
+                          <form method="post" action="/loggbok-delete" class="lb-delete-form" onsubmit="return confirm('Ta bort raden?');">
+                            <input type="hidden" name="model" value="{{ loggbok_model }}" />
+                            <input type="hidden" name="id" value="{{ row.id }}" />
+                            <button type="submit" class="taggar-edit lb-delete-btn" title="Ta bort">✕</button>
+                          </form>
+                        </td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            {% else %}
+              <p class="empty" style="margin-top:8px;">Inga anteckningar ännu.</p>
+            {% endif %}
+          </div>
+        </details>
+      </section>
+      <script>
+        (function () {
+          const dateInput = document.querySelector("#loggbok .loggbok-date");
+          if (dateInput && !dateInput.value) {
+            const d = new Date();
+            dateInput.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+          }
+          document.querySelectorAll("#loggbok .lb-edit-btn").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const row = btn.closest(".loggbok-row");
+              row.classList.add("editing");
+              const first = row.querySelector("input.lb-edit[name='ide']");
+              if (first) first.focus();
+            });
+          });
+        })();
+      </script>

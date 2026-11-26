@@ -3073,3 +3073,77 @@ th {
     font-size: 16px;
   }
 }
+
+/* Loggbok (modulsidor) */
+.loggbok-add-form {
+  display: grid;
+  grid-template-columns: 150px minmax(180px, 1fr) minmax(220px, 2fr) auto;
+  gap: 8px;
+  align-items: start;
+  margin: 4px 0 12px;
+}
+.loggbok-add-form input,
+.loggbok-add-form textarea,
+.loggbok-row .lb-edit:not(button) {
+  border: 1px solid rgba(40, 80, 60, 0.25);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  width: 100%;
+  box-sizing: border-box;
+}
+.loggbok-add-form textarea,
+.loggbok-row textarea.lb-edit {
+  resize: vertical;
+  min-height: 32px;
+}
+.loggbok-add-form button {
+  border: 1px solid rgba(40, 80, 60, 0.4);
+  background: #fff;
+  color: #1e2a24;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.loggbok-add-form button:hover {
+  border-color: rgba(40, 80, 60, 0.7);
+}
+.loggbok-table td {
+  vertical-align: top;
+}
+.loggbok-col-datum {
+  width: 120px;
+  white-space: nowrap;
+}
+.loggbok-col-ide {
+  width: 28%;
+  font-weight: 600;
+}
+.loggbok-col-actions {
+  width: 110px;
+  white-space: nowrap;
+  text-align: right;
+}
+.loggbok-table .lb-text {
+  white-space: pre-wrap;
+}
+.loggbok-row .lb-edit {
+  display: none;
+}
+.loggbok-row.editing .lb-edit {
+  display: inline-block;
+}
+.loggbok-row.editing .lb-view {
+  display: none;
+}
+.lb-delete-form {
+  display: inline;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .loggbok-add-form {
+    grid-template-columns: 1fr;
+  }
+}

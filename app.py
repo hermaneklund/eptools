@@ -5731,6 +5731,8 @@ def core_sverige(request: Request, ticker: str = ""):
 
         context={
             "request": request,
+            "loggbok_rows": _load_loggbok("core-sverige"),
+            "loggbok_model": "core-sverige",
             "ticker": ticker,
             "price": price,
             "error": error,
@@ -6026,6 +6028,8 @@ def edge(request: Request):
 
         context={
             "request": request,
+            "loggbok_rows": _load_loggbok("edge"),
+            "loggbok_model": "edge",
             "data_cols": data_cols,
             "data_rows": data_rows,
             "action_cols": action_cols,
@@ -6042,6 +6046,86 @@ def edge(request: Request):
             "format_percent_1": format_percent_1,
         },
     )
+
+
+
+LOGGBOK_MODELS = {"core-sverige", "edge", "alternativa", "core-varlden"}
+
+
+def _ensure_loggbok_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS model_loggbok (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            model TEXT NOT NULL,
+            datum TEXT,
+            ide TEXT,
+            kommentar TEXT,
+            created_at TEXT
+        )
+        """
+    )
+
+
+def _load_loggbok(model: str) -> list[dict]:
+    if not DB_PATH.exists():
+        return []
+    with sqlite3.connect(DB_PATH) as conn:
+        _ensure_loggbok_table(conn)
+        rows = conn.execute(
+            "SELECT id, datum, ide, kommentar FROM model_loggbok WHERE model = ? "
+            "ORDER BY datum DESC, id DESC",
+            (model,),
+        ).fetchall()
+    return [
+        {"id": r[0], "datum": r[1] or "", "ide": r[2] or "", "kommentar": r[3] or ""}
+        for r in rows
+    ]
+
+
+@app.post("/loggbok-save")
+async def loggbok_save(request: Request):
+    form = await request.form()
+    model = (form.get("model") or "").strip().lower()
+    if model not in LOGGBOK_MODELS:
+        return RedirectResponse(url="/", status_code=303)
+    target = f"/{model}#loggbok"
+    datum = str(form.get("datum") or "").strip() or datetime.now().strftime("%Y-%m-%d")
+    ide = str(form.get("ide") or "").strip()
+    kommentar = str(form.get("kommentar") or "").strip()
+    entry_id = _to_float(form.get("id"))
+    if not ide and not kommentar:
+        return RedirectResponse(url=target, status_code=303)
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(DB_PATH) as conn:
+        _ensure_loggbok_table(conn)
+        if entry_id is not None:
+            conn.execute(
+                "UPDATE model_loggbok SET datum = ?, ide = ?, kommentar = ? WHERE id = ? AND model = ?",
+                (datum, ide, kommentar, int(entry_id), model),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO model_loggbok (model, datum, ide, kommentar, created_at) VALUES (?, ?, ?, ?, ?)",
+                (model, datum, ide, kommentar, datetime.now().isoformat(timespec="seconds")),
+            )
+    return RedirectResponse(url=target, status_code=303)
+
+
+@app.post("/loggbok-delete")
+async def loggbok_delete(request: Request):
+    form = await request.form()
+    model = (form.get("model") or "").strip().lower()
+    entry_id = _to_float(form.get("id"))
+    if model not in LOGGBOK_MODELS:
+        return RedirectResponse(url="/", status_code=303)
+    if entry_id is not None and DB_PATH.exists():
+        with sqlite3.connect(DB_PATH) as conn:
+            _ensure_loggbok_table(conn)
+            conn.execute(
+                "DELETE FROM model_loggbok WHERE id = ? AND model = ?", (int(entry_id), model)
+            )
+    return RedirectResponse(url=f"/{model}#loggbok", status_code=303)
 
 
 @app.post("/model-actions-add")
@@ -6558,6 +6642,8 @@ def alternativa(request: Request):
 
         context={
             "request": request,
+            "loggbok_rows": _load_loggbok("alternativa"),
+            "loggbok_model": "alternativa",
             "data_cols": data_cols,
             "data_rows": data_rows,
             "action_cols": action_cols,
@@ -6818,6 +6904,8 @@ def core_varlden(request: Request):
 
         context={
             "request": request,
+            "loggbok_rows": _load_loggbok("core-varlden"),
+            "loggbok_model": "core-varlden",
             "data_cols": data_cols,
             "data_rows": data_rows,
             "action_cols": action_cols,
