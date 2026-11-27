@@ -106,16 +106,6 @@
           {"key": "alternativa", "label": "Alternativa", "cls": "alt", "share": alternativa_share, "model": allocation.Alt, "has_model_count": True},
           {"key": "övrigt", "label": "Övrigt", "cls": "ovrigt", "share": ovrigt_share, "model": allocation["Övr"], "has_model_count": False},
         ] %}
-        {% set ns = namespace(scale=0.0001, worst_label="", worst_dev=0.0) %}
-        {% for m in mods %}
-          {% set s = m.share|default(0, true)|float %}
-          {% set md = m.model|default(0, true)|float %}
-          {% if m.key != "övrigt" and s > ns.scale %}{% set ns.scale = s %}{% endif %}
-          {% if m.key != "övrigt" and md > ns.scale %}{% set ns.scale = md %}{% endif %}
-          {% if m.key != "övrigt" and (s - md)|abs > ns.worst_dev|abs %}
-            {% set ns.worst_dev = s - md %}{% set ns.worst_label = m.label %}
-          {% endif %}
-        {% endfor %}
 
         {% if holdings_total is not none %}
           <section class="pv-kpis">
@@ -127,15 +117,6 @@
               <span class="pv-kpi-label">Kassa</span>
               <span class="pv-kpi-value">{{ format_percent(valuta_share) }}</span>
               <span class="pv-kpi-sub">{{ format_cell("Värde i SEK", valuta_total) }} kr</span>
-            </div>
-            <div class="pv-kpi">
-              <span class="pv-kpi-label">Största avvikelse mot modell</span>
-              {% if ns.worst_label and ns.worst_dev|abs >= 0.0005 %}
-                <span class="pv-kpi-value {% if ns.worst_dev|abs > tol %}is-warn{% endif %}">{{ ns.worst_label }} {{ "%+.1f"|format(ns.worst_dev * 100)|replace(".", ",")|replace("-", "−") }} pp</span>
-              {% else %}
-                <span class="pv-kpi-value">Ingen</span>
-              {% endif %}
-              <span class="pv-kpi-sub">Tolerans ±{{ (tol * 100)|round|int }} pp</span>
             </div>
           </section>
         {% endif %}
@@ -169,8 +150,8 @@
                     <td><span class="pv-mod-dot mod-{{ m.cls }}" aria-hidden="true"></span>{{ m.label }}</td>
                     <td class="pv-bar-col">
                       <div class="pv-bar">
-                        <i class="{% if off %}is-warn{% endif %}" style="width: {{ [s / ns.scale * 100, 100]|min|round(1) }}%"></i>
-                        {% if md > 0 %}<b style="left: {{ [md / ns.scale * 100, 100]|min|round(1) }}%" title="Modell {{ format_cell('Alt', md) }}"></b>{% endif %}
+                        <i class="{% if off %}is-warn{% endif %}" style="width: {{ [[s * 100, 0]|max, 100]|min|round(1) }}%"></i>
+                        {% if md > 0 %}<b style="left: {{ [md * 100, 100]|min|round(1) }}%" title="Modell {{ format_cell('Alt', md) }}"></b>{% endif %}
                       </div>
                     </td>
                     <td class="num{% if off %} is-warn{% endif %}">{{ format_cell("Alt", s) or "0%" }}</td>
@@ -183,7 +164,7 @@
                 {% endfor %}
               </tbody>
             </table>
-            <p class="pv-legend">Stapel = portfölj, streck = modellvikt. Orange = utanför tolerans eller saknade innehav (hovra över raden för detaljer).</p>
+            <p class="pv-legend">Hel stapel = 100 % av portföljen. Fyllnad = portfölj, streck = modellvikt. Orange = utanför tolerans (±{{ (tol * 100)|round|int }} pp) eller saknade innehav (hovra över raden för detaljer).</p>
           </div>
           <div class="sheet pv-assets">
             <div class="pv-card-head"><h2>Tillgångsslag</h2></div>
