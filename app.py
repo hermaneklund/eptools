@@ -1816,6 +1816,71 @@ def _normalize_number(series: pd.Series) -> pd.Series:
     return series.astype(str).str.strip()
 
 
+_METRIC_MODULES = ("alternativa", "core sverige", "core världen", "edge", "fixed income", "övrigt")
+
+
+def _holdings_metrics(detaljerat: pd.DataFrame, taggar_map: dict, currency_map: dict):
+    """Per-account holdings metrics, computed for the whole table at once.
+
+    Returns a function number -> dict (or None when the account has no rows)
+    with the same values the per-customer pages used to compute row by row:
+      holdings_total            sum of value in SEK
+      totals[<modul>]           sum of value per modul (see _METRIC_MODULES)
+      valuta_total              sum of value where Tillgångsslag is "valuta"
+      base, modul, short_name   per-row arrays for that account, in table order
+
+    The per-row work (modul lookup, value, currency conversion) is element-wise,
+    so doing it once for the whole table gives the same values as doing it per
+    account. Sums use the same NaN-as-zero numpy sum as `Series.sum(skipna=True)`
+    over the account's rows in the same order, so the results are bit-identical.
+    """
+    if detaljerat.empty or "Number" not in detaljerat.columns:
+        return lambda number: None
+
+    d = detaljerat
+    tags = d["Short Name"].apply(lambda s: taggar_map.get(_normalize_key(s), {}))
+    modul = tags.apply(lambda t: t.get("Modul", "")).astype(str).str.strip().str.lower()
+    modul = modul.replace({"": "övrigt", "nan": "övrigt"})
+
+    counts = pd.to_numeric(d.get("Available Count", pd.Series([0] * len(d))), errors="coerce")
+    prices = pd.to_numeric(d.get("Price", pd.Series([0] * len(d))), errors="coerce")
+    base_value = counts * prices
+    base_value = base_value.where(modul != "fixed income", base_value / 100)
+    if "Currency" in d.columns:
+        rates = d["Currency"].apply(lambda c: currency_map.get(_normalize_key(c), 1.0))
+        base_value = base_value * pd.to_numeric(rates, errors="coerce").fillna(1.0)
+
+    # Tillgångsslag from Taggar. The Instrument Type fallback some pages apply
+    # only ever yields "Aktier"/"Ränta", so it never changes the valuta mask.
+    tillgang = tags.apply(lambda t: t.get("Tillgångsslag", "")).astype(str).str.strip().str.lower()
+
+    base_arr = base_value.to_numpy(dtype="float64")
+    filled_arr = np.where(np.isnan(base_arr), 0.0, base_arr)
+    modul_arr = modul.to_numpy(dtype=object)
+    valuta_arr = (tillgang == "valuta").to_numpy(dtype=bool)
+    short_arr = np.array([str(s).strip() for s in d["Short Name"]], dtype=object)
+
+    keys = d["Number"].astype(str).str.strip()
+    groups = d.groupby(keys, sort=False).indices
+
+    def metrics(number):
+        pos = groups.get(str(number).strip())
+        if pos is None:
+            return None
+        filled = filled_arr[pos]
+        mods = modul_arr[pos]
+        return {
+            "holdings_total": filled.sum(),
+            "totals": {m: np.where(mods == m, filled, 0.0).sum() for m in _METRIC_MODULES},
+            "valuta_total": np.where(valuta_arr[pos], filled, 0.0).sum(),
+            "base": base_arr[pos],
+            "modul": mods,
+            "short_name": short_arr[pos],
+        }
+
+    return metrics
+
+
 def _normalize_key(value: str) -> str:
     return str(value).strip().lower()
 
@@ -3319,59 +3384,32 @@ def _build_fixed_income_context(sort_by: str = "att_kopa") -> dict:
 
     # Pass 1: compute metrics for every account without filtering
     all_computed = []
+    metrics_for = _holdings_metrics(detaljerat, taggar_map, currency_map)
     for _, row in mandat.iterrows():
         number = row.get("Number", row.get("Nummer", ""))
         if number == "" or pd.isna(number):
             continue
 
-        details = detaljerat[detaljerat["Number"].astype(str).str.strip() == str(number).strip()]
+        hm = metrics_for(number)
         fi_share = 0.0
         holdings_total = 0.0
         valuta_total = 0.0
         fi_total = 0.0
         portfolio_other_sum = 0.0
-        if not details.empty:
-            modul = details["Short Name"].apply(
-                lambda s: taggar_map.get(_normalize_key(s), {}).get("Modul", "")
-            ).astype(str).str.strip().str.lower()
-            modul = modul.replace({"": "övrigt", "nan": "övrigt"})
-
-            counts = pd.to_numeric(details["Available Count"], errors="coerce")
-            prices = pd.to_numeric(details["Price"], errors="coerce")
-            base_value = counts * prices
-            base_value = base_value.where(modul != "fixed income", base_value / 100)
-
-            if "Currency" in details.columns:
-                rates = details["Currency"].apply(
-                    lambda c: currency_map.get(_normalize_key(c), 1.0)
-                )
-                base_value = base_value * pd.to_numeric(rates, errors="coerce").fillna(1.0)
-
-            holdings_total = base_value.sum(skipna=True)
-            alt_total = base_value.where(modul == "alternativa").sum(skipna=True)
-            cs_total = base_value.where(modul == "core sverige").sum(skipna=True)
-            cv_total = base_value.where(modul == "core världen").sum(skipna=True)
-            edge_total = base_value.where(modul == "edge").sum(skipna=True)
-            ovrigt_total = base_value.where(modul == "övrigt").sum(skipna=True)
-            fi_total = base_value.where(modul == "fixed income").sum(skipna=True)
+        if hm is not None:
+            t = hm["totals"]
+            holdings_total = hm["holdings_total"]
+            alt_total = t["alternativa"]
+            cs_total = t["core sverige"]
+            cv_total = t["core världen"]
+            edge_total = t["edge"]
+            ovrigt_total = t["övrigt"]
+            fi_total = t["fixed income"]
 
             fi_share = (fi_total / holdings_total) if holdings_total else 0.0
             if holdings_total:
                 portfolio_other_sum = (alt_total + cs_total + cv_total + edge_total + ovrigt_total) / holdings_total
-            tillgang = details["Short Name"].apply(
-                lambda s: taggar_map.get(_normalize_key(s), {}).get("Tillgångsslag", "")
-            ).astype(str).str.strip()
-            if "Instrument Type" in details.columns:
-                fallback = (
-                    details["Instrument Type"]
-                    .astype(str)
-                    .str.strip()
-                    .str.lower()
-                    .map({"share": "Aktier", "bond": "Ränta", "fund": "Aktier", "etf": "Aktier"})
-                    .fillna("")
-                )
-                tillgang = tillgang.where(tillgang != "", fallback)
-            valuta_total = base_value.where(tillgang.str.lower() == "valuta").sum(skipna=True)
+            valuta_total = hm["valuta_total"]
 
         use_dyn = _to_float(row.get("dynamisk", 0)) == 1
         allocation = {
@@ -3393,15 +3431,6 @@ def _build_fixed_income_context(sort_by: str = "att_kopa") -> dict:
         )
         fixed_income_model = max(0, 1 - max(model_sum, portfolio_other_sum))
         kassa_fi = (fixed_income_model - fi_share) * holdings_total if holdings_total else 0.0
-        fi_count = 0
-        if not details.empty:
-            fi_count = (
-                details["Short Name"]
-                .apply(lambda s: taggar_map.get(_normalize_key(s), {}).get("Modul", ""))
-                .astype(str).str.strip().str.lower()
-                .eq("fixed income")
-                .sum()
-            )
         _fim = fixed_income_model or 0
         _fi_divisor = 25 if _fim > 0.70 else 20 if _fim > 0.50 else 15 if _fim > 0.30 else 10
         sizing_basis = _sizing_basis(holdings_total, row.get(TARGET_KAPITAL_COLUMN, 0))
@@ -3653,6 +3682,7 @@ def mina_kunder(request: Request, advisor: str = ""):
         advisor_options = sorted(advisor_options)
 
     rows = []
+    metrics_for = _holdings_metrics(detaljerat, taggar_map, currency_map)
     for _, mrow in mandat.iterrows():
         number = str(mrow.get(number_col, "")).strip()
         if not number:
@@ -3661,7 +3691,7 @@ def mina_kunder(request: Request, advisor: str = ""):
         if advisor and radgivare != advisor:
             continue
 
-        details = detaljerat[detaljerat["Number"].astype(str).str.strip() == number] if "Number" in detaljerat.columns else detaljerat.head(0)
+        hm = metrics_for(number)
         holdings_total = 0.0
         valuta_total = 0.0
         alternativa_share = 0.0
@@ -3671,43 +3701,16 @@ def mina_kunder(request: Request, advisor: str = ""):
         fi_share = 0.0
         ovrigt_share = 0.0
 
-        if not details.empty:
-            modul = details["Short Name"].apply(
-                lambda s: taggar_map.get(_normalize_key(s), {}).get("Modul", "")
-            ).astype(str).str.strip().str.lower()
-            modul = modul.replace({"": "övrigt", "nan": "övrigt"})
-
-            counts = pd.to_numeric(details.get("Available Count", pd.Series([0] * len(details))), errors="coerce")
-            prices = pd.to_numeric(details.get("Price", pd.Series([0] * len(details))), errors="coerce")
-            base_value = counts * prices
-            base_value = base_value.where(modul != "fixed income", base_value / 100)
-
-            if "Currency" in details.columns:
-                rates = details["Currency"].apply(lambda c: currency_map.get(_normalize_key(c), 1.0))
-                base_value = base_value * pd.to_numeric(rates, errors="coerce").fillna(1.0)
-
-            holdings_total = float(base_value.sum(skipna=True) or 0.0)
-            alt_total = float(base_value.where(modul == "alternativa").sum(skipna=True) or 0.0)
-            cs_total = float(base_value.where(modul == "core sverige").sum(skipna=True) or 0.0)
-            cv_total = float(base_value.where(modul == "core världen").sum(skipna=True) or 0.0)
-            ed_total = float(base_value.where(modul == "edge").sum(skipna=True) or 0.0)
-            fi_total = float(base_value.where(modul == "fixed income").sum(skipna=True) or 0.0)
-            ovrigt_total = float(base_value.where(modul == "övrigt").sum(skipna=True) or 0.0)
-
-            tillgang = details["Short Name"].apply(
-                lambda s: taggar_map.get(_normalize_key(s), {}).get("Tillgångsslag", "")
-            ).astype(str).str.strip()
-            if "Instrument Type" in details.columns:
-                fallback = (
-                    details["Instrument Type"]
-                    .astype(str)
-                    .str.strip()
-                    .str.lower()
-                    .map({"share": "Aktier", "bond": "Ränta", "fund": "Aktier", "etf": "Aktier"})
-                    .fillna("")
-                )
-                tillgang = tillgang.where(tillgang != "", fallback)
-            valuta_total = float(base_value.where(tillgang.str.lower() == "valuta").sum(skipna=True) or 0.0)
+        if hm is not None:
+            t = hm["totals"]
+            holdings_total = float(hm["holdings_total"] or 0.0)
+            alt_total = float(t["alternativa"] or 0.0)
+            cs_total = float(t["core sverige"] or 0.0)
+            cv_total = float(t["core världen"] or 0.0)
+            ed_total = float(t["edge"] or 0.0)
+            fi_total = float(t["fixed income"] or 0.0)
+            ovrigt_total = float(t["övrigt"] or 0.0)
+            valuta_total = float(hm["valuta_total"] or 0.0)
 
             if holdings_total:
                 alternativa_share = alt_total / holdings_total
@@ -3839,40 +3842,26 @@ def ombalansering_fi(request: Request, q: str = ""):
         mandat[TARGET_KAPITAL_COLUMN] = mandat[number_col].map(target_kapital_map).fillna(0.0)
 
     rows = []
+    metrics_for = _holdings_metrics(detaljerat, taggar_map, currency_map)
     for _, mrow in mandat.iterrows():
         number = str(mrow.get(number_col, "")).strip()
         if not number:
             continue
 
-        details = (
-            detaljerat[detaljerat["Number"].astype(str).str.strip() == number]
-            if "Number" in detaljerat.columns
-            else detaljerat.head(0)
-        )
-        if details.empty:
+        hm = metrics_for(number)
+        if hm is None:
             continue
 
-        modul = details["Short Name"].apply(
-            lambda s: taggar_map.get(_normalize_key(s), {}).get("Modul", "")
-        ).astype(str).str.strip().str.lower().replace({"": "övrigt", "nan": "övrigt"})
-
-        counts = pd.to_numeric(details.get("Available Count", pd.Series([0] * len(details))), errors="coerce")
-        prices = pd.to_numeric(details.get("Price", pd.Series([0] * len(details))), errors="coerce")
-        base_value = counts * prices
-        base_value = base_value.where(modul != "fixed income", base_value / 100)
-        if "Currency" in details.columns:
-            rates = details["Currency"].apply(lambda c: currency_map.get(_normalize_key(c), 1.0))
-            base_value = base_value * pd.to_numeric(rates, errors="coerce").fillna(1.0)
-
-        holdings_total = float(base_value.sum(skipna=True) or 0.0)
+        holdings_total = float(hm["holdings_total"] or 0.0)
         if not holdings_total:
             continue
 
-        alt_total = float(base_value.where(modul == "alternativa").sum(skipna=True) or 0.0)
-        cs_total = float(base_value.where(modul == "core sverige").sum(skipna=True) or 0.0)
-        cv_total = float(base_value.where(modul == "core världen").sum(skipna=True) or 0.0)
-        edge_total = float(base_value.where(modul == "edge").sum(skipna=True) or 0.0)
-        ovrigt_total = float(base_value.where(modul == "övrigt").sum(skipna=True) or 0.0)
+        t = hm["totals"]
+        alt_total = float(t["alternativa"] or 0.0)
+        cs_total = float(t["core sverige"] or 0.0)
+        cv_total = float(t["core världen"] or 0.0)
+        edge_total = float(t["edge"] or 0.0)
+        ovrigt_total = float(t["övrigt"] or 0.0)
         portfolio_other_sum = (alt_total + cs_total + cv_total + edge_total + ovrigt_total) / holdings_total
 
         use_dyn = _to_float(mrow.get("dynamisk", 0)) == 1
@@ -3898,13 +3887,9 @@ def ombalansering_fi(request: Request, q: str = ""):
         if not fi_position_value:
             continue
 
-        fi_mask = modul == "fixed income"
-        fi_details = details[fi_mask.values]
-        fi_values = base_value[fi_mask.values]
-
+        fi_mask = hm["modul"] == "fixed income"
         holding_values: dict[str, float] = {}
-        for (_, drow), val in zip(fi_details.iterrows(), fi_values):
-            holding = str(drow.get("Short Name", "")).strip()
+        for holding, val in zip(hm["short_name"][fi_mask], hm["base"][fi_mask]):
             if not holding:
                 continue
             holding_values[holding] = holding_values.get(holding, 0.0) + float(val or 0.0)
@@ -4006,40 +3991,26 @@ def ombalansering_fi_export():
         mandat[TARGET_KAPITAL_COLUMN] = mandat[number_col].map(target_kapital_map).fillna(0.0)
 
     rows = []
+    metrics_for = _holdings_metrics(detaljerat, taggar_map, currency_map)
     for _, mrow in mandat.iterrows():
         number = str(mrow.get(number_col, "")).strip()
         if not number:
             continue
 
-        details = (
-            detaljerat[detaljerat["Number"].astype(str).str.strip() == number]
-            if "Number" in detaljerat.columns
-            else detaljerat.head(0)
-        )
-        if details.empty:
+        hm = metrics_for(number)
+        if hm is None:
             continue
 
-        modul = details["Short Name"].apply(
-            lambda s: taggar_map.get(_normalize_key(s), {}).get("Modul", "")
-        ).astype(str).str.strip().str.lower().replace({"": "övrigt", "nan": "övrigt"})
-
-        counts = pd.to_numeric(details.get("Available Count", pd.Series([0] * len(details))), errors="coerce")
-        prices = pd.to_numeric(details.get("Price", pd.Series([0] * len(details))), errors="coerce")
-        base_value = counts * prices
-        base_value = base_value.where(modul != "fixed income", base_value / 100)
-        if "Currency" in details.columns:
-            rates = details["Currency"].apply(lambda c: currency_map.get(_normalize_key(c), 1.0))
-            base_value = base_value * pd.to_numeric(rates, errors="coerce").fillna(1.0)
-
-        holdings_total = float(base_value.sum(skipna=True) or 0.0)
+        holdings_total = float(hm["holdings_total"] or 0.0)
         if not holdings_total:
             continue
 
-        alt_total = float(base_value.where(modul == "alternativa").sum(skipna=True) or 0.0)
-        cs_total = float(base_value.where(modul == "core sverige").sum(skipna=True) or 0.0)
-        cv_total = float(base_value.where(modul == "core världen").sum(skipna=True) or 0.0)
-        edge_total = float(base_value.where(modul == "edge").sum(skipna=True) or 0.0)
-        ovrigt_total = float(base_value.where(modul == "övrigt").sum(skipna=True) or 0.0)
+        t = hm["totals"]
+        alt_total = float(t["alternativa"] or 0.0)
+        cs_total = float(t["core sverige"] or 0.0)
+        cv_total = float(t["core världen"] or 0.0)
+        edge_total = float(t["edge"] or 0.0)
+        ovrigt_total = float(t["övrigt"] or 0.0)
         portfolio_other_sum = (alt_total + cs_total + cv_total + edge_total + ovrigt_total) / holdings_total
 
         use_dyn = _to_float(mrow.get("dynamisk", 0)) == 1
@@ -4065,13 +4036,9 @@ def ombalansering_fi_export():
         if not fi_position_value:
             continue
 
-        fi_mask = modul == "fixed income"
-        fi_details = details[fi_mask.values]
-        fi_values = base_value[fi_mask.values]
-
+        fi_mask = hm["modul"] == "fixed income"
         holding_values: dict[str, float] = {}
-        for (_, drow), val in zip(fi_details.iterrows(), fi_values):
-            holding = str(drow.get("Short Name", "")).strip()
+        for holding, val in zip(hm["short_name"][fi_mask], hm["base"][fi_mask]):
             if not holding:
                 continue
             holding_values[holding] = holding_values.get(holding, 0.0) + float(val or 0.0)
@@ -4193,47 +4160,29 @@ def uppbyggnader(request: Request, advisor: str = ""):
             mandat[col] = 0
 
     rows = []
+    metrics_for = _holdings_metrics(detaljerat, taggar_map, currency_map)
     for _, mrow in mandat.iterrows():
         number = str(mrow.get(number_col, "")).strip()
         if not number:
             continue
         radgivare = str(mrow.get(advisor_col, "")).strip() if advisor_col else ""
 
-        details = (
-            detaljerat[detaljerat["Number"].astype(str).str.strip() == number]
-            if "Number" in detaljerat.columns
-            else detaljerat.head(0)
-        )
+        hm = metrics_for(number)
 
         shares = {"Alt": 0.0, "CS": 0.0, "CV": 0.0, "Ed": 0.0, "FI": 0.0}
         holdings_total = 0.0
         valuta_total = 0.0
-        if not details.empty:
-            modul = details["Short Name"].apply(
-                lambda s: taggar_map.get(_normalize_key(s), {}).get("Modul", "")
-            ).astype(str).str.strip().str.lower()
-            modul = modul.replace({"": "övrigt", "nan": "övrigt"})
-
-            counts = pd.to_numeric(details.get("Available Count", pd.Series([0] * len(details))), errors="coerce")
-            prices = pd.to_numeric(details.get("Price", pd.Series([0] * len(details))), errors="coerce")
-            base_value = counts * prices
-            base_value = base_value.where(modul != "fixed income", base_value / 100)
-            if "Currency" in details.columns:
-                rates = details["Currency"].apply(lambda c: currency_map.get(_normalize_key(c), 1.0))
-                base_value = base_value * pd.to_numeric(rates, errors="coerce").fillna(1.0)
-
-            holdings_total = float(base_value.sum(skipna=True) or 0.0)
+        if hm is not None:
+            t = hm["totals"]
+            holdings_total = float(hm["holdings_total"] or 0.0)
             if holdings_total > 0:
-                shares["Alt"] = float(base_value.where(modul == "alternativa").sum(skipna=True) or 0.0) / holdings_total
-                shares["CS"] = float(base_value.where(modul == "core sverige").sum(skipna=True) or 0.0) / holdings_total
-                shares["CV"] = float(base_value.where(modul == "core världen").sum(skipna=True) or 0.0) / holdings_total
-                shares["Ed"] = float(base_value.where(modul == "edge").sum(skipna=True) or 0.0) / holdings_total
+                shares["Alt"] = float(t["alternativa"] or 0.0) / holdings_total
+                shares["CS"] = float(t["core sverige"] or 0.0) / holdings_total
+                shares["CV"] = float(t["core världen"] or 0.0) / holdings_total
+                shares["Ed"] = float(t["edge"] or 0.0) / holdings_total
 
-            tillgang = details["Short Name"].apply(
-                lambda s: taggar_map.get(_normalize_key(s), {}).get("Tillgångsslag", "")
-            ).astype(str).str.strip().str.lower()
-            valuta_total = float(base_value.where(tillgang == "valuta").sum(skipna=True) or 0.0)
-            fi_value = float(base_value.where(modul == "fixed income").sum(skipna=True) or 0.0)
+            valuta_total = float(hm["valuta_total"] or 0.0)
+            fi_value = float(t["fixed income"] or 0.0)
             shares["FI"] = fi_value / holdings_total if holdings_total > 0 else 0.0
 
         is_dynamic = (_to_float(mrow.get("dynamisk", 0)) or 0) == 1
