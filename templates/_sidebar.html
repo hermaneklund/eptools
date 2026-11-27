@@ -1,0 +1,59 @@
+{% set _p = request.url.path if request is defined and request else "" %}
+{% set _modules = ["/core-sverige", "/core-varlden", "/edge", "/alternativa"] %}
+{% macro navlink(href, label, icon, active=False) -%}
+  <a href="{{ href }}" class="sidebar-link{% if active %} active{% endif %}"{% if active %} aria-current="page"{% endif %}><i class="ti ti-{{ icon }}" aria-hidden="true"></i><span>{{ label }}</span></a>
+{%- endmacro %}
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+    <aside class="sidebar" id="sidebar">
+      <a href="/" class="sidebar-brand" aria-label="Till Portfolio Viewer">
+        <img src="/static/eplogo.png" alt="Ericsson &amp; Partners" />
+      </a>
+      <form class="sidebar-search" method="get" action="/" role="search">
+        <i class="ti ti-search" aria-hidden="true"></i>
+        <input type="text" name="q" placeholder="Sök depånummer" autocomplete="off" aria-label="Sök depånummer" />
+      </form>
+      <nav class="sidebar-nav">
+        <div class="sidebar-group-label">Kunder</div>
+        {{ navlink("/", "Portfolio Viewer", "briefcase", _p == "/") }}
+        {{ navlink("/mina-kunder", "Mina kunder", "users", _p == "/mina-kunder") }}
+        {{ navlink("/mandat", "Mandat", "file-certificate", _p == "/mandat") }}
+
+        <div class="sidebar-group-label">Portföljhantering</div>
+        {{ navlink("/ombalansering", "Ombalansering", "scale", _p == "/ombalansering") }}
+        {{ navlink("/modulforandring", "Positionstorlek", "arrows-diff", _p == "/modulforandring") }}
+        {{ navlink("/uppbyggnader", "Uppbyggnader", "stairs-up", _p == "/uppbyggnader") }}
+        {{ navlink("/taggar", "Taggar", "tags", _p == "/taggar") }}
+
+        <div class="sidebar-group-label">Fixed Income</div>
+        {{ navlink("/fixed-income", "Kassapositioner", "building-bank", _p == "/fixed-income") }}
+        {{ navlink("/ombalansering-fi", "Ombalansering FI", "arrows-exchange", _p == "/ombalansering-fi") }}
+
+        <div class="sidebar-group-label">Förvaltning</div>
+        {{ navlink("/dashboard", "Dashboard", "layout-dashboard", _p == "/dashboard" or _p in _modules) }}
+        {{ navlink("/strategisk-allokering", "Strategisk Allokering", "chart-pie", _p == "/strategisk-allokering") }}
+
+        <div class="sidebar-spacer"></div>
+        <div class="sidebar-tools">
+          <form class="sidebar-form" method="post" action="/import" enctype="multipart/form-data">
+            <label class="sidebar-upload-button">
+              <input type="file" name="excel_file" accept=".xlsx,.xlsm,.xls" class="sidebar-file-input-hidden" required onchange="this.closest('label').querySelector('span').textContent = this.files[0] ? this.files[0].name : 'Välj Excel-fil'" />
+              <i class="ti ti-file-spreadsheet" aria-hidden="true"></i><span>Välj Excel-fil</span>
+            </label>
+            <button type="submit" class="sidebar-button"><i class="ti ti-upload" aria-hidden="true"></i>Importera Excel</button>
+          </form>
+          <form class="sidebar-form" method="get" action="/db/export">
+            <button type="submit" class="sidebar-button"><i class="ti ti-database-export" aria-hidden="true"></i>Exportera DB</button>
+          </form>
+          <div class="sidebar-meta">Senast importerat: {{ last_import() }}</div>
+        </div>
+      </nav>
+    </aside>
+    <main class="page">
+      <header class="header mobile-topbar">
+        <button class="menu-button" id="menu-button" aria-label="Öppna meny" type="button">
+          <i class="ti ti-menu-2" aria-hidden="true"></i>
+        </button>
+        <a href="/" class="mobile-logo" aria-label="Till Portfolio Viewer">
+          <img src="/static/eplogo.png" alt="Ericsson &amp; Partners" />
+        </a>
+      </header>
