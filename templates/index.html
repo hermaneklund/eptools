@@ -250,12 +250,12 @@
         const tillgangValuesPct = toPercent(tillgangValuesRaw);
         const tillgangLabels = tillgangNames.map((name, i) => `${name} ${Math.round(tillgangValuesPct[i])}%`);
         const tillgangColorMap = {
-          "Ränta": "#0C2C55",
-          "Aktier": "#296374",
-          "Alternativa": "#629FAD",
-          "Valuta": "#EDEDCE",
+          "Ränta": "#27500A",
+          "Aktier": "#6E9B4C",
+          "Alternativa": "#B9A46A",
+          "Valuta": "#DCE6CF",
         };
-        const tillgangColors = tillgangNames.map((name) => tillgangColorMap[name] || "#629FAD");
+        const tillgangColors = tillgangNames.map((name) => tillgangColorMap[name] || "#A9BFA0");
 
         const renderDonut = (id, labels, values, colors, hoverNames = null) => {
           const el = document.getElementById(id);
@@ -270,7 +270,7 @@
               sort: false,
               direction: "clockwise",
               rotation: 360,
-              marker: { colors, line: { width: 0 } },
+              marker: { colors, line: { color: "#ffffff", width: 2 } },
               textinfo: "none",
               hovertemplate: "%{customdata}: %{value:.0f}%<extra></extra>",
             },
