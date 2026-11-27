@@ -3508,9 +3508,12 @@ button, input, select, textarea { font-family: inherit; }
   display: grid;
   grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr);
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
 }
 .pv-grid .sheet { margin-bottom: 16px; }
+.pv-assets { display: flex; flex-direction: column; }
+.pv-assets .pv-card-head { margin-bottom: 20px; }
+.pv-assets #chart-tillgang { flex: none; margin: auto 0; }
 .pv-card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .pv-card-head h2 { margin: 0; }
 .pv-link {
@@ -3584,7 +3587,7 @@ button, input, select, textarea { font-family: inherit; }
 .modul-badge { font-weight: 500; }
 
 @media (max-width: 1100px) {
-  .pv-grid { grid-template-columns: minmax(0, 1fr); }
+  .pv-grid { grid-template-columns: minmax(0, 1fr); align-items: start; }
 }
 @media (max-width: 720px) {
   .pv-header { flex-direction: column; }
