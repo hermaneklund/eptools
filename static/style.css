@@ -3599,3 +3599,26 @@ button, input, select, textarea { font-family: inherit; }
   .pv-kpi-value { font-size: 17px; }
   .pv-title { font-size: 20px; }
 }
+
+/* Collapsible sidebar groups */
+.sidebar-group-d { margin: 0; }
+.sidebar-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.sidebar-group-toggle::-webkit-details-marker { display: none; }
+.sidebar-group-toggle:hover { background: #f1f3ef; }
+.sidebar-group-toggle > i:first-child { font-size: 17px; color: #879088; }
+.sidebar-chevron { margin-left: auto; font-size: 14px; color: #a0a8a2; transition: transform 0.15s ease; }
+.sidebar-group-d[open] > .sidebar-group-toggle .sidebar-chevron { transform: rotate(90deg); }
+.sidebar-group-links { display: grid; gap: 1px; padding: 2px 0 6px 14px; }
+.sidebar-group-links .sidebar-link { font-size: 13px; }

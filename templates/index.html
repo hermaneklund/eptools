@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css" />
-    <link rel="stylesheet" href="/static/style.css?v=32" />
+    <link rel="stylesheet" href="/static/style.css?v=33" />
     <link rel="icon" href="/static/epicon.png" type="image/png" />
   </head>
   <body>
@@ -62,7 +62,7 @@
         </section>
       {% endif %}
 
-      {% set tol = 0.02 %}
+      {% set tol = 0.04 %}
       {% if dashboard %}
         <section class="pv-header">
           <div class="pv-header-main">
@@ -132,8 +132,7 @@
                 <tr>
                   <th>Modul</th>
                   <th class="pv-bar-col">Portfölj mot modell</th>
-                  <th class="num">Portfölj</th>
-                  <th class="num">Modell</th>
+                  <th class="num">Andel</th>
                   <th class="num">Antal</th>
                   <th class="num">Värde</th>
                 </tr>
@@ -155,7 +154,6 @@
                       </div>
                     </td>
                     <td class="num{% if off %} is-warn{% endif %}">{{ format_cell("Alt", s) or "0%" }}</td>
-                    <td class="num">{{ format_cell("Alt", md) }}</td>
                     <td class="num{% if missing %} is-warn{% endif %}">
                       {% if m.has_model_count and md > 0 %}{{ pc }}/{{ mc }}{% elif pc %}{{ pc }}{% endif %}
                     </td>

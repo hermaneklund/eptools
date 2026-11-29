@@ -13,24 +13,39 @@
         <input type="text" name="q" placeholder="Sök depånummer" autocomplete="off" aria-label="Sök depånummer" />
       </form>
       <nav class="sidebar-nav">
-        <div class="sidebar-group-label">Kunder</div>
-        {{ navlink("/", "Portfolio Viewer", "briefcase", _p == "/") }}
-        {{ navlink("/mina-kunder", "Mina kunder", "users", _p == "/mina-kunder") }}
-        {{ navlink("/mandat", "Mandat", "file-certificate", _p == "/mandat") }}
-
-        <div class="sidebar-group-label">Portföljhantering</div>
-        {{ navlink("/ombalansering", "Ombalansering", "scale", _p == "/ombalansering") }}
-        {{ navlink("/modulforandring", "Positionstorlek", "arrows-diff", _p == "/modulforandring") }}
-        {{ navlink("/uppbyggnader", "Uppbyggnader", "stairs-up", _p == "/uppbyggnader") }}
-        {{ navlink("/taggar", "Taggar", "tags", _p == "/taggar") }}
-
-        <div class="sidebar-group-label">Fixed Income</div>
-        {{ navlink("/fixed-income", "Kassapositioner", "building-bank", _p == "/fixed-income") }}
-        {{ navlink("/ombalansering-fi", "Ombalansering FI", "arrows-exchange", _p == "/ombalansering-fi") }}
-
-        <div class="sidebar-group-label">Förvaltning</div>
-        {{ navlink("/dashboard", "Dashboard", "layout-dashboard", _p == "/dashboard" or _p in _modules) }}
-        {{ navlink("/strategisk-allokering", "Strategisk Allokering", "chart-pie", _p == "/strategisk-allokering") }}
+        {% set _groups = [
+          ("Kunder", "users-group", [
+            ("/", "Portfolio Viewer", "briefcase", ["/"]),
+            ("/mina-kunder", "Mina kunder", "users", ["/mina-kunder"]),
+            ("/mandat", "Mandat", "file-certificate", ["/mandat"]),
+          ]),
+          ("Portföljhantering", "adjustments-horizontal", [
+            ("/ombalansering", "Ombalansering", "scale", ["/ombalansering"]),
+            ("/modulforandring", "Positionstorlek", "arrows-diff", ["/modulforandring"]),
+            ("/uppbyggnader", "Uppbyggnader", "stairs-up", ["/uppbyggnader"]),
+            ("/taggar", "Taggar", "tags", ["/taggar"]),
+          ]),
+          ("Fixed Income", "coins", [
+            ("/fixed-income", "Kassapositioner", "building-bank", ["/fixed-income"]),
+            ("/ombalansering-fi", "Ombalansering FI", "arrows-exchange", ["/ombalansering-fi"]),
+          ]),
+          ("Förvaltning", "chart-dots", [
+            ("/dashboard", "Dashboard", "layout-dashboard", ["/dashboard"] + _modules),
+            ("/strategisk-allokering", "Strategisk Allokering", "chart-pie", ["/strategisk-allokering"]),
+          ]),
+        ] %}
+        {% for title, gicon, links in _groups %}
+          {% set ns = namespace(open=False) %}
+          {% for l in links %}{% if _p in l[3] %}{% set ns.open = True %}{% endif %}{% endfor %}
+          <details class="sidebar-group-d"{% if ns.open %} open{% endif %}>
+            <summary class="sidebar-group-toggle"><i class="ti ti-{{ gicon }}" aria-hidden="true"></i><span>{{ title }}</span><i class="ti ti-chevron-right sidebar-chevron" aria-hidden="true"></i></summary>
+            <div class="sidebar-group-links">
+              {% for href, label, icon, paths in links %}
+                {{ navlink(href, label, icon, _p in paths) }}
+              {% endfor %}
+            </div>
+          </details>
+        {% endfor %}
 
         <div class="sidebar-spacer"></div>
         <div class="sidebar-tools">
