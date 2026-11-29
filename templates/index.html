@@ -234,8 +234,7 @@
         });
 
         const tillgangPairs = Object.entries(tillgangBuckets)
-          .filter(([, v]) => (Number(v) || 0) > 0)
-          .sort((a, b) => b[1] - a[1]);
+          .filter(([, v]) => (Number(v) || 0) > 0); // fixed order: Ränta, Aktier, Alternativa, Valuta
         const tillgangNames = tillgangPairs.map((p) => p[0]);
         const tillgangValuesRaw = tillgangPairs.map((p) => p[1]);
 
