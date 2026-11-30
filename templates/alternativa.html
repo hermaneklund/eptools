@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css" />
-    <link rel="stylesheet" href="/static/style.css?v=33" />
+    <link rel="stylesheet" href="/static/style.css?v=34" />
     <link rel="icon" href="/static/epicon.png" type="image/png" />
   </head>
   <body>
@@ -15,6 +15,7 @@
 
       <section class="sheet">
           <div class="model-header-row">
+            <button type="button" class="loggbok-open" title="Loggbok" aria-label="Öppna loggbok"><i class="ti ti-notebook" aria-hidden="true"></i>{% if loggbok_rows %}<span class="lb-badge">{{ loggbok_rows|length }}</span>{% endif %}</button>
             <div class="model-header-stack">
               <h2 class="model-header">Alternativa</h2>
               <div class="model-subtitle">Modellportfölj</div>

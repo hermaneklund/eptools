@@ -1,7 +1,9 @@
-      <section class="sheet core-sv-secondary" id="loggbok">
-        <details class="policy-panel secondary-toggle" open>
-          <summary>Loggbok{% if loggbok_rows %} ({{ loggbok_rows|length }}){% endif %}</summary>
-          <div class="policy-panel-body">
+      <dialog class="lb-dialog" id="loggbok" aria-labelledby="lb-title">
+        <div class="lb-dialog-head">
+          <h3 id="lb-title"><i class="ti ti-notebook" aria-hidden="true"></i>Loggbok{% if loggbok_rows %} <span class="lb-count">{{ loggbok_rows|length }}</span>{% endif %}</h3>
+          <button type="button" class="lb-close" aria-label="Stäng loggbok"><i class="ti ti-x" aria-hidden="true"></i></button>
+        </div>
+          <div class="lb-dialog-body">
             <form method="post" action="/loggbok-save" class="loggbok-add-form">
               <input type="hidden" name="model" value="{{ loggbok_model }}" />
               <input type="date" name="datum" class="loggbok-date" required />
@@ -57,10 +59,21 @@
               <p class="empty" style="margin-top:8px;">Inga anteckningar ännu.</p>
             {% endif %}
           </div>
-        </details>
-      </section>
+      </dialog>
       <script>
         (function () {
+          const dlg = document.getElementById("loggbok");
+          const openLoggbok = () => { if (!dlg.open) dlg.showModal(); };
+          const closeLoggbok = () => {
+            dlg.close();
+          };
+          dlg.addEventListener("close", () => {
+            if (location.hash === "#loggbok") history.replaceState(null, "", location.pathname + location.search);
+          });
+          document.querySelectorAll(".loggbok-open").forEach((b) => b.addEventListener("click", openLoggbok));
+          dlg.querySelector(".lb-close").addEventListener("click", closeLoggbok);
+          dlg.addEventListener("click", (e) => { if (e.target === dlg) closeLoggbok(); });
+          if (location.hash === "#loggbok") openLoggbok();
           const dateInput = document.querySelector("#loggbok .loggbok-date");
           if (dateInput && !dateInput.value) {
             const d = new Date();
