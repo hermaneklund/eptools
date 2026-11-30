@@ -16,11 +16,9 @@
       <div class="ombalansering-wrap">
         <section class="sheet">
         <div class="module-buttons">
-          <a class="module-btn{% if selected_modul == 'core-sverige' %} active{% endif %}" href="/ombalansering{{ ombal_qs(modul='core-sverige') }}">Core Sverige</a>
-          <a class="module-btn{% if selected_modul == 'core-varlden' %} active{% endif %}" href="/ombalansering{{ ombal_qs(modul='core-varlden') }}">Core Världen</a>
-          <a class="module-btn{% if selected_modul == 'edge' %} active{% endif %}" href="/ombalansering{{ ombal_qs(modul='edge') }}">Edge</a>
-          <a class="module-btn{% if selected_modul == 'alternativa' %} active{% endif %}" href="/ombalansering{{ ombal_qs(modul='alternativa') }}">Alternativa</a>
-          <a class="module-btn export-btn" href="/ombalansering/export{{ ombal_qs() }}" title="Exporterar aktuellt urval">Exportera Excel</a>
+          <a class="module-btn{% if sida == 'kop' %} active{% endif %}" href="/ombalansering{{ ombal_qs(sida=('' if sida == 'kop' else 'kop')) }}">Köp</a>
+          <a class="module-btn{% if sida == 'salj' %} active{% endif %}" href="/ombalansering{{ ombal_qs(sida=('' if sida == 'salj' else 'salj')) }}">Sälj</a>
+          <a class="module-btn export-btn" style="margin-left: auto;" href="/ombalansering/export{{ ombal_qs() }}" title="Exporterar aktuellt urval">Excel</a>
         </div>
           <form class="search" method="get" action="/ombalansering">
             <input
@@ -48,12 +46,7 @@
               <input type="hidden" name="sida" value="{{ sida }}" />
             {% endif %}
             <button type="submit">Filter</button>
-          </form>
-          <div class="module-buttons ombal-sida" style="margin-top: -12px;">
-            <a class="module-btn{% if sida == 'kop' %} active{% endif %}" href="/ombalansering{{ ombal_qs(sida=('' if sida == 'kop' else 'kop')) }}">Köp</a>
-            <a class="module-btn{% if sida == 'salj' %} active{% endif %}" href="/ombalansering{{ ombal_qs(sida=('' if sida == 'salj' else 'salj')) }}">Sälj</a>
-          </div>
-          <h2>Ombalansering</h2>
+          </form>          <h2>Ombalansering</h2>
           {% if rows and rows|length > 0 %}
             <div class="table-wrap">
             <table>
