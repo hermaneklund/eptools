@@ -3,6 +3,7 @@ import os
 import logging
 
 from io import BytesIO
+from urllib.parse import urlencode
 import json
 import pandas as pd
 import sqlite3
@@ -4272,8 +4273,33 @@ def uppbyggnader(request: Request, advisor: str = ""):
     )
 
 
+OMBALANSERING_CUTOFF_SEK = 8000
+
+
+def _normalize_ombalansering_sida(sida: str) -> str:
+    s = (sida or "").strip().lower()
+    if s in {"köp", "kop"}:
+        return "kop"
+    if s in {"sälj", "salj"}:
+        return "salj"
+    return ""
+
+
+def _filter_ombalansering_rows(rows: list[dict], q: str, innehav: str, sida_key: str) -> list[dict]:
+    q_norm = (q or "").strip()
+    if q_norm:
+        rows = [r for r in rows if str(r.get("Number", "")).startswith(q_norm)]
+    innehav_norm = (innehav or "").strip().lower()
+    if innehav_norm:
+        rows = [r for r in rows if innehav_norm in str(r.get("Innehav", "")).lower()]
+    if sida_key:
+        wanted = "Köp" if sida_key == "kop" else "Sälj"
+        rows = [r for r in rows if r.get("Köp/Sälj") == wanted]
+    return rows
+
+
 @app.get("/ombalansering", response_class=HTMLResponse)
-def ombalansering(request: Request, modul: str = "", q: str = ""):
+def ombalansering(request: Request, modul: str = "", q: str = "", innehav: str = "", sida: str = ""):
     mandat = _load_sheet("Mandat")
     detaljerat = _load_sheet("Detaljerat")
     taggar_df = _load_sheet("Taggar")
@@ -4477,12 +4503,19 @@ def ombalansering(request: Request, modul: str = "", q: str = ""):
     rows = [
         r
         for r in rows
-        if abs(_to_float(r.get("vs modell", 0)) or 0) >= 7000
+        if abs(_to_float(r.get("vs modell", 0)) or 0) >= OMBALANSERING_CUTOFF_SEK
     ]
-    if q:
-        q_norm = q.strip()
-        rows = [r for r in rows if str(r.get("Number", "")).startswith(q_norm)]
+    innehav_options = sorted({str(r.get("Innehav", "")) for r in rows if r.get("Innehav")}, key=str.lower)
+    sida_key = _normalize_ombalansering_sida(sida)
+    rows = _filter_ombalansering_rows(rows, q, innehav, sida_key)
     rows.sort(key=lambda r: int(r["Number"]) if str(r.get("Number", "")).isdigit() else float("inf"))
+
+    def ombal_qs(**overrides) -> str:
+        params = {"modul": modul_key, "q": q.strip(), "innehav": innehav.strip(), "sida": sida_key}
+        params.update(overrides)
+        clean = {k: v for k, v in params.items() if v}
+        return ("?" + urlencode(clean)) if clean else ""
+
     if show_modul_col:
         columns = ["Number", "Kund", "Köp/Sälj", "Innehav", "Antal", "Kurs", "vs modell", "Modul"]
     else:
@@ -4498,6 +4531,10 @@ def ombalansering(request: Request, modul: str = "", q: str = ""):
             "columns": columns,
             "rows": rows,
             "q": q,
+            "innehav": innehav,
+            "innehav_options": innehav_options,
+            "sida": sida_key,
+            "ombal_qs": ombal_qs,
             "selected_modul": modul_key,
             "selected_label": selected[1] if selected else "",
             "format_cell": format_cell,
@@ -4506,7 +4543,7 @@ def ombalansering(request: Request, modul: str = "", q: str = ""):
 
 
 @app.get("/ombalansering/export")
-def ombalansering_export(modul: str = ""):
+def ombalansering_export(modul: str = "", q: str = "", innehav: str = "", sida: str = ""):
     mandat = _load_sheet("Mandat")
     detaljerat = _load_sheet("Detaljerat")
     taggar_df = _load_sheet("Taggar")
@@ -4675,7 +4712,9 @@ def ombalansering_export(modul: str = ""):
                     "Förvaltningskommentar": info.get("Förvaltningsnotering", ""),
                 })
 
-    rows = [r for r in rows if abs(_to_float(r.get("vs modell", 0)) or 0) >= 7000]
+    rows = [r for r in rows if abs(_to_float(r.get("vs modell", 0)) or 0) >= OMBALANSERING_CUTOFF_SEK]
+    rows = _filter_ombalansering_rows(rows, q, innehav, _normalize_ombalansering_sida(sida))
+    rows.sort(key=lambda r: int(r["Number"]) if str(r.get("Number", "")).isdigit() else float("inf"))
     if show_modul_col:
         columns = ["Number", "Kund", "Köp/Sälj", "Modul", "Innehav", "Antal", "Kurs", "Värde (sek)", "Modell", "vs modell", "Cash balance", "Förvaltningskommentar"]
     else:
