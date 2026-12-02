@@ -4483,7 +4483,7 @@ def ombalansering(request: Request, modul: str = "", q: str = "", innehav: str =
                 vs_val = holding_value - position_value
                 kurs_val = kurs_sek_by_holding.get(holding_norm)
                 if pd.notna(vs_val) and kurs_val is not None and pd.notna(kurs_val) and kurs_val != 0:
-                    antal_rebal = int(abs(vs_val) / kurs_val)
+                    antal_rebal = int(abs(vs_val) / kurs_val + 0.5)
                 else:
                     antal_rebal = None
                 rows.append(
@@ -4693,7 +4693,7 @@ def ombalansering_export(modul: str = "", q: str = "", innehav: str = "", sida: 
                 vs_val = holding_value - position_value
                 kurs_val = kurs_sek_by_holding.get(holding_norm)
                 antal_rebal = (
-                    int(abs(vs_val) / kurs_val)
+                    int(abs(vs_val) / kurs_val + 0.5)
                     if pd.notna(vs_val) and kurs_val is not None and pd.notna(kurs_val) and kurs_val != 0
                     else None
                 )
@@ -4715,12 +4715,12 @@ def ombalansering_export(modul: str = "", q: str = "", innehav: str = "", sida: 
     rows = [r for r in rows if abs(_to_float(r.get("vs modell", 0)) or 0) >= OMBALANSERING_CUTOFF_SEK]
     rows = _filter_ombalansering_rows(rows, q, innehav, _normalize_ombalansering_sida(sida))
     rows.sort(key=lambda r: int(r["Number"]) if str(r.get("Number", "")).isdigit() else float("inf"))
+    columns = ["Number", "Kund", "Köp/Sälj", "Innehav", "Antal", "Kurs"]
     if show_modul_col:
-        columns = ["Number", "Kund", "Köp/Sälj", "Modul", "Innehav", "Antal", "Kurs", "Värde (sek)", "Modell", "vs modell", "Cash balance", "Förvaltningskommentar"]
-    else:
-        columns = ["Number", "Kund", "Köp/Sälj", "Innehav", "Antal", "Kurs", "Värde (sek)", "Modell", "vs modell", "Cash balance", "Förvaltningskommentar"]
+        columns.append("Modul")
+    columns += ["vs modell", "Cash balance", "Förvaltningskommentar"]
     filename = "ombalansering.xlsx" if selected else "ombalansering_alla.xlsx"
-    df = pd.DataFrame(rows, columns=columns)
+    df = pd.DataFrame(rows, columns=columns).rename(columns={"Cash balance": "Cash"})
     df["Number"] = pd.to_numeric(df["Number"], errors="coerce").astype("Int64")
     output = BytesIO()
     df.to_excel(output, index=False, sheet_name="Ombalansering")
