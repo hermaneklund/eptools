@@ -1629,6 +1629,15 @@ body {
   color: var(--muted);
 }
 
+.fi-innehav-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.fi-innehav-actions a.modal-close {
+  text-decoration: none;
+}
+
 .fi-innehav-subhead {
   margin: 20px 0 8px;
   font-size: 14px;

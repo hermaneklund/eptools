@@ -1,6 +1,7 @@
 ﻿from pathlib import Path
 import os
 import logging
+import re
 
 from io import BytesIO
 from urllib.parse import urlencode
@@ -3775,8 +3776,9 @@ def mina_kunder(request: Request, advisor: str = ""):
     )
 
 
-@app.get("/ombalansering-fi", response_class=HTMLResponse)
-def ombalansering_fi(request: Request, q: str = "", innehav: str = ""):
+def _ombalansering_fi_data() -> tuple[list[dict], dict[str, list[str]], list[dict]]:
+    """Rows for Ombalansering FI, each depå's FI holdings, and depåer with
+    FI-kassa > 3 normal positions (Att köpa on the Fixed Income page)."""
     mandat = _load_sheet("Mandat")
     detaljerat = _load_sheet("Detaljerat")
     taggar_df = _load_sheet("Taggar")
@@ -3913,8 +3915,6 @@ def ombalansering_fi(request: Request, q: str = "", innehav: str = ""):
 
     rows.sort(key=lambda r: int(r["Number"]) if str(r.get("Number", "")).isdigit() else float("inf"))
 
-    columns = ["Number", "Kund", "Köp/Sälj", "Innehav", "vs target", "vs target %"]
-    innehav_options = sorted({r["Innehav"] for r in rows}, key=str.lower)
     # Depåer with FI-kassa > 3 normal positions ("Att köpa" on the Fixed Income page)
     fi_cash_rows = [
         {
@@ -3928,6 +3928,14 @@ def ombalansering_fi(request: Request, q: str = "", innehav: str = ""):
         for r in _build_fixed_income_context()["rows"]
         if (_to_float(r.get("Att köpa", 0)) or 0.0) > 3
     ]
+    return rows, held_map, fi_cash_rows
+
+
+@app.get("/ombalansering-fi", response_class=HTMLResponse)
+def ombalansering_fi(request: Request, q: str = "", innehav: str = ""):
+    rows, held_map, fi_cash_rows = _ombalansering_fi_data()
+    columns = ["Number", "Kund", "Köp/Sälj", "Innehav", "vs target", "vs target %"]
+    innehav_options = sorted({r["Innehav"] for r in rows}, key=str.lower)
     return templates.TemplateResponse(
         request=request,
         name="ombalansering_fi.html",
@@ -3942,6 +3950,62 @@ def ombalansering_fi(request: Request, q: str = "", innehav: str = ""):
             "fi_cash_rows": fi_cash_rows,
             "format_cell": format_cell,
         },
+    )
+
+
+@app.get("/ombalansering-fi/innehav-export")
+def ombalansering_fi_innehav_export(innehav: str = ""):
+    """Excel of the Innehav popup: depåer over +100% / under 50% of target,
+    and depåer not holding it with FI-kassa > 3 poster."""
+    rows, held_map, fi_cash_rows = _ombalansering_fi_data()
+    matches = [r for r in rows if r["Innehav"] == innehav]
+    over = sorted((r for r in matches if r["vs target %"] > 100), key=lambda r: -r["vs target %"])
+    under = sorted((r for r in matches if r["vs target %"] < -50), key=lambda r: r["vs target %"])
+    target_df = pd.DataFrame(
+        [
+            {
+                "Grupp": grupp,
+                "Number": r["Number"],
+                "Kund": r["Kund"],
+                "vs target": r["vs target"],
+                "vs target %": round(r["vs target %"]),
+            }
+            for grupp, group in (("Över +100%", over), ("Under 50% av target", under))
+            for r in group
+        ],
+        columns=["Grupp", "Number", "Kund", "vs target", "vs target %"],
+    )
+    missing = sorted(
+        (r for r in fi_cash_rows if innehav not in held_map.get(r["Number"], [])),
+        key=lambda r: -r["Att köpa"],
+    )
+    cash_df = pd.DataFrame(
+        [
+            {
+                "Number": r["Number"],
+                "Kund": r["Kund"],
+                "Kassa FI": round(r["Kassa FI"]),
+                "Matarkassa": round(r["Matarkassa"]) if r["Matarkassa"] is not None else None,
+                "Position FI": round(r["Position FI"]),
+            }
+            for r in missing
+        ],
+        columns=["Number", "Kund", "Kassa FI", "Matarkassa", "Position FI"],
+    )
+    for df in (target_df, cash_df):
+        df["Number"] = pd.to_numeric(df["Number"], errors="coerce").astype("Int64")
+
+    output = BytesIO()
+    with pd.ExcelWriter(output) as writer:
+        target_df.to_excel(writer, index=False, sheet_name="Över-Under target")
+        cash_df.to_excel(writer, index=False, sheet_name="Äger ej, FI-kassa > 3")
+    output.seek(0)
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", innehav).strip("_") or "innehav"
+    headers = {"Content-Disposition": f"attachment; filename=ombalansering_fi_{safe_name}.xlsx"}
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=headers,
     )
 
 
