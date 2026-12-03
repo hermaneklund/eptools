@@ -66,7 +66,7 @@
                           {% elif col in ["Number", "Nummer"] %}
                             <a href="/?q={{ row[col] }}" class="number-link">{{ format_cell(col, row[col]) }}</a>
                           {% elif col == "Innehav" %}
-                            <a href="#" class="number-link fi-innehav-link" data-innehav="{{ row[col] }}" title="Visa depåer över +100%, under 50% och utan innehavet med FI-kassa > 5 poster">{{ row[col] }}</a>
+                            <a href="#" class="number-link fi-innehav-link" data-innehav="{{ row[col] }}" title="Visa depåer över +100%, under 50% och utan innehavet med FI-kassa > 3 poster">{{ row[col] }}</a>
                           {% elif col == "vs target" %}
                             {{ format_cell("Värde i SEK", row[col]) }}
                           {% else %}
@@ -94,7 +94,7 @@
       </div>
       <div class="fi-innehav-body">
         <div id="fi-innehav-list"></div>
-        <h4 class="fi-innehav-subhead">Äger ej, FI-kassa &gt; 5 poster <span class="fi-innehav-count-inline" id="fi-cash-count"></span></h4>
+        <h4 class="fi-innehav-subhead">Äger ej, FI-kassa &gt; 3 poster <span class="fi-innehav-count-inline" id="fi-cash-count"></span></h4>
         <div id="fi-cash-list"></div>
       </div>
     </div>
@@ -129,7 +129,7 @@
         const backdrop = document.getElementById("fi-innehav-backdrop");
         const fmtSek = (v) => (v > 0 ? "+" : "") + Math.round(v).toLocaleString("sv-SE");
         const fmtPct = (v) => (v > 0 ? "+" : "") + Math.round(v) + "%";
-        // Each depå's FI holdings, and depåer with FI-kassa > 5 poster
+        // Each depå's FI holdings, and depåer with FI-kassa > 3 poster
         const heldMap = JSON.parse(document.getElementById("fi-held-data").textContent || "{}");
         const cashRows = JSON.parse(document.getElementById("fi-cash-data").textContent || "[]");
         const renderList = (el, groups, headers, toCells) => {
@@ -184,8 +184,14 @@
           renderList(
             document.getElementById("fi-cash-list"),
             [missing],
-            ["Number", "Kund", "Kassa FI", "Att köpa"],
-            (r) => [r.Number, r.Kund, Math.round(r["Kassa FI"]).toLocaleString("sv-SE"), r["Att köpa"].toFixed(1)]
+            ["Number", "Kund", "Kassa FI", "Position FI"],
+            (r) => [
+              r.Number,
+              r.Kund,
+              Math.round(r["Kassa FI"]).toLocaleString("sv-SE") +
+                (r.Matarkassa != null ? " (" + Math.round(r.Matarkassa).toLocaleString("sv-SE") + ")" : ""),
+              Math.round(r["Position FI"]).toLocaleString("sv-SE"),
+            ]
           );
           modal.classList.add("open");
           backdrop.classList.add("show");

@@ -3915,16 +3915,18 @@ def ombalansering_fi(request: Request, q: str = "", innehav: str = ""):
 
     columns = ["Number", "Kund", "Köp/Sälj", "Innehav", "vs target", "vs target %"]
     innehav_options = sorted({r["Innehav"] for r in rows}, key=str.lower)
-    # Depåer with FI-kassa > 5 normal positions ("Att köpa" on the Fixed Income page)
+    # Depåer with FI-kassa > 3 normal positions ("Att köpa" on the Fixed Income page)
     fi_cash_rows = [
         {
             "Number": str(r.get("Number", "")).strip(),
             "Kund": str(r.get("Kund", "") or "").strip(),
-            "Kassa FI": (_to_float(r.get("Kassa FI", 0)) or 0.0) + (_to_float(r.get("Kassa FI Matardepå", 0)) or 0.0),
+            "Kassa FI": _to_float(r.get("Kassa FI", 0)) or 0.0,
+            "Matarkassa": _to_float(r.get("Kassa FI Matardepå")),
+            "Position FI": _to_float(r.get("Position FI", 0)) or 0.0,
             "Att köpa": _to_float(r.get("Att köpa", 0)) or 0.0,
         }
         for r in _build_fixed_income_context()["rows"]
-        if (_to_float(r.get("Att köpa", 0)) or 0.0) > 5
+        if (_to_float(r.get("Att köpa", 0)) or 0.0) > 3
     ]
     return templates.TemplateResponse(
         request=request,
