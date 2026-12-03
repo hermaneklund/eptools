@@ -1617,6 +1617,44 @@ body {
   background: #eef2f6;
 }
 
+.fi-innehav-modal {
+  width: 640px;
+  max-height: 80vh;
+  overflow-y: auto;
+}
+
+.fi-innehav-count {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.fi-innehav-subhead {
+  margin: 20px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.fi-innehav-count-inline {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.fi-innehav-body tr.fi-innehav-split td {
+  border-top: 2px solid var(--ink);
+}
+
+.fi-innehav-body table {
+  width: 100%;
+  font-size: 13px;
+}
+
+.fi-innehav-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .strategy-form ul {
   margin: 0;
   list-style: none;

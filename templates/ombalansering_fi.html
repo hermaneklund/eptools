@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css" />
-    <link rel="stylesheet" href="/static/style.css?v=34" />
+    <link rel="stylesheet" href="/static/style.css?v=37" />
     <link rel="icon" href="/static/epicon.png" type="image/png" />
   </head>
   <body>
@@ -24,6 +24,18 @@
               placeholder="Filtrera på depånummer"
               autocomplete="off"
             />
+            <input
+              type="text"
+              id="fi-innehav-input"
+              name="innehav"
+              value="{{ innehav }}"
+              placeholder="Filtrera på innehav"
+              autocomplete="off"
+              list="fi-innehav-options"
+            />
+            <datalist id="fi-innehav-options">
+              {% for opt in innehav_options %}<option value="{{ opt }}"></option>{% endfor %}
+            </datalist>
             <button type="submit">Filter</button>
           </form>
           <div class="module-buttons">
@@ -53,6 +65,8 @@
                             {{ "%+.0f"|format(row[col]) }}%
                           {% elif col in ["Number", "Nummer"] %}
                             <a href="/?q={{ row[col] }}" class="number-link">{{ format_cell(col, row[col]) }}</a>
+                          {% elif col == "Innehav" %}
+                            <a href="#" class="number-link fi-innehav-link" data-innehav="{{ row[col] }}" title="Visa depåer över +100%, under 50% och utan innehavet med FI-kassa > 5 poster">{{ row[col] }}</a>
                           {% elif col == "vs target" %}
                             {{ format_cell("Värde i SEK", row[col]) }}
                           {% else %}
@@ -72,20 +86,123 @@
       </div>
     </main>
 
+    <div class="modal-backdrop" id="fi-innehav-backdrop"></div>
+    <div class="modal-card fi-innehav-modal" id="fi-innehav-modal" role="dialog" aria-modal="true" aria-labelledby="fi-innehav-title">
+      <div class="modal-header">
+        <h3 id="fi-innehav-title"></h3>
+        <button type="button" class="modal-close" id="fi-innehav-close">Stäng</button>
+      </div>
+      <div class="fi-innehav-body">
+        <div id="fi-innehav-list"></div>
+        <h4 class="fi-innehav-subhead">Äger ej, FI-kassa &gt; 5 poster <span class="fi-innehav-count-inline" id="fi-cash-count"></span></h4>
+        <div id="fi-cash-list"></div>
+      </div>
+    </div>
+
+    <script id="fi-rows-data" type="application/json">{{ rows | tojson }}</script>
+    <script id="fi-held-data" type="application/json">{{ held_map | tojson }}</script>
+    <script id="fi-cash-data" type="application/json">{{ fi_cash_rows | tojson }}</script>
     <script>
       (() => {
         const input = document.getElementById("fi-filter-input");
+        const innehavInput = document.getElementById("fi-innehav-input");
         const body = document.querySelector(".ombalansering-wrap tbody");
         if (!input || !body) return;
+        const innehavIdx = {{ columns.index("Innehav") }};
         const apply = () => {
           const q = input.value.trim();
+          const ih = (innehavInput.value || "").trim().toLowerCase();
           body.querySelectorAll("tr").forEach((tr) => {
             const num = tr.cells[0] ? tr.cells[0].textContent.trim() : "";
-            tr.style.display = !q || num.startsWith(q) ? "" : "none";
+            const name = tr.cells[innehavIdx] ? tr.cells[innehavIdx].textContent.trim().toLowerCase() : "";
+            const ok = (!q || num.startsWith(q)) && (!ih || name.includes(ih));
+            tr.style.display = ok ? "" : "none";
           });
         };
         input.addEventListener("input", apply);
+        innehavInput.addEventListener("input", apply);
         apply();
+
+        // Innehav drill-down: depåer > +100% and < 50% of target in the clicked holding
+        const allRows = JSON.parse(document.getElementById("fi-rows-data").textContent || "[]");
+        const modal = document.getElementById("fi-innehav-modal");
+        const backdrop = document.getElementById("fi-innehav-backdrop");
+        const fmtSek = (v) => (v > 0 ? "+" : "") + Math.round(v).toLocaleString("sv-SE");
+        const fmtPct = (v) => (v > 0 ? "+" : "") + Math.round(v) + "%";
+        // Each depå's FI holdings, and depåer with FI-kassa > 5 poster
+        const heldMap = JSON.parse(document.getElementById("fi-held-data").textContent || "{}");
+        const cashRows = JSON.parse(document.getElementById("fi-cash-data").textContent || "[]");
+        const renderList = (el, groups, headers, toCells) => {
+          if (!groups.some((g) => g.length)) {
+            el.innerHTML = '<p class="fi-innehav-empty">Inga depåer</p>';
+            return;
+          }
+          const table = document.createElement("table");
+          table.innerHTML = "<thead><tr>" + headers.map((h) => "<th>" + h + "</th>").join("") + "</tr></thead>";
+          const tb = document.createElement("tbody");
+          const items = [];
+          groups.forEach((g) => {
+            g.forEach((r, i) => items.push({ r, split: i === 0 && items.length > 0 }));
+          });
+          items.forEach(({ r, split }) => {
+            const tr = document.createElement("tr");
+            if (split) tr.className = "fi-innehav-split";
+            const cells = toCells(r);
+            cells.forEach((c, i) => {
+              const td = document.createElement("td");
+              if (i === 0) {
+                const a = document.createElement("a");
+                a.href = "/?q=" + encodeURIComponent(c);
+                a.className = "number-link";
+                a.textContent = c;
+                td.appendChild(a);
+              } else {
+                td.textContent = c;
+              }
+              tr.appendChild(td);
+            });
+            tb.appendChild(tr);
+          });
+          table.appendChild(tb);
+          el.replaceChildren(table);
+        };
+        const openModal = (holding) => {
+          const matches = allRows.filter((r) => r.Innehav === holding);
+          const over = matches.filter((r) => r["vs target %"] > 100).sort((a, b) => b["vs target %"] - a["vs target %"]);
+          const under = matches.filter((r) => r["vs target %"] < -50).sort((a, b) => a["vs target %"] - b["vs target %"]);
+          document.getElementById("fi-innehav-title").textContent = holding;
+          renderList(
+            document.getElementById("fi-innehav-list"),
+            [over, under],
+            ["Number", "Kund", "vs target", "vs target %"],
+            (r) => [r.Number, r.Kund, fmtSek(r["vs target"]), fmtPct(r["vs target %"])]
+          );
+          const missing = cashRows
+            .filter((r) => !(heldMap[r.Number] || []).includes(holding))
+            .sort((a, b) => b["Att köpa"] - a["Att köpa"]);
+          document.getElementById("fi-cash-count").textContent = "(" + missing.length + ")";
+          renderList(
+            document.getElementById("fi-cash-list"),
+            [missing],
+            ["Number", "Kund", "Kassa FI", "Att köpa"],
+            (r) => [r.Number, r.Kund, Math.round(r["Kassa FI"]).toLocaleString("sv-SE"), r["Att köpa"].toFixed(1)]
+          );
+          modal.classList.add("open");
+          backdrop.classList.add("show");
+        };
+        const closeModal = () => {
+          modal.classList.remove("open");
+          backdrop.classList.remove("show");
+        };
+        body.addEventListener("click", (e) => {
+          const link = e.target.closest(".fi-innehav-link");
+          if (!link) return;
+          e.preventDefault();
+          openModal(link.dataset.innehav);
+        });
+        document.getElementById("fi-innehav-close").addEventListener("click", closeModal);
+        backdrop.addEventListener("click", closeModal);
+        document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
 
         // Sort by clicking vs target / vs target % headers (asc -> desc -> asc)
         document.querySelectorAll("th.sortable").forEach((th) => {

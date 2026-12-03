@@ -3776,7 +3776,7 @@ def mina_kunder(request: Request, advisor: str = ""):
 
 
 @app.get("/ombalansering-fi", response_class=HTMLResponse)
-def ombalansering_fi(request: Request, q: str = ""):
+def ombalansering_fi(request: Request, q: str = "", innehav: str = ""):
     mandat = _load_sheet("Mandat")
     detaljerat = _load_sheet("Detaljerat")
     taggar_df = _load_sheet("Taggar")
@@ -3843,6 +3843,7 @@ def ombalansering_fi(request: Request, q: str = ""):
         mandat[TARGET_KAPITAL_COLUMN] = mandat[number_col].map(target_kapital_map).fillna(0.0)
 
     rows = []
+    held_map: dict[str, list[str]] = {}
     metrics_for = _holdings_metrics(detaljerat, taggar_map, currency_map)
     for _, mrow in mandat.iterrows():
         number = str(mrow.get(number_col, "")).strip()
@@ -3895,6 +3896,8 @@ def ombalansering_fi(request: Request, q: str = ""):
                 continue
             holding_values[holding] = holding_values.get(holding, 0.0) + float(val or 0.0)
 
+        held_map[number] = [h for h, v in holding_values.items() if v]
+
         for holding, actual_value in holding_values.items():
             vs_target_raw = actual_value - fi_position_value
             if abs(vs_target_raw) > 0.20 * fi_position_value:
@@ -3911,6 +3914,18 @@ def ombalansering_fi(request: Request, q: str = ""):
     rows.sort(key=lambda r: int(r["Number"]) if str(r.get("Number", "")).isdigit() else float("inf"))
 
     columns = ["Number", "Kund", "Köp/Sälj", "Innehav", "vs target", "vs target %"]
+    innehav_options = sorted({r["Innehav"] for r in rows}, key=str.lower)
+    # Depåer with FI-kassa > 5 normal positions ("Att köpa" on the Fixed Income page)
+    fi_cash_rows = [
+        {
+            "Number": str(r.get("Number", "")).strip(),
+            "Kund": str(r.get("Kund", "") or "").strip(),
+            "Kassa FI": (_to_float(r.get("Kassa FI", 0)) or 0.0) + (_to_float(r.get("Kassa FI Matardepå", 0)) or 0.0),
+            "Att köpa": _to_float(r.get("Att köpa", 0)) or 0.0,
+        }
+        for r in _build_fixed_income_context()["rows"]
+        if (_to_float(r.get("Att köpa", 0)) or 0.0) > 5
+    ]
     return templates.TemplateResponse(
         request=request,
         name="ombalansering_fi.html",
@@ -3919,6 +3934,10 @@ def ombalansering_fi(request: Request, q: str = ""):
             "columns": columns,
             "rows": rows,
             "q": q,
+            "innehav": innehav,
+            "innehav_options": innehav_options,
+            "held_map": held_map,
+            "fi_cash_rows": fi_cash_rows,
             "format_cell": format_cell,
         },
     )
