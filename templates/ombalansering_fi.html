@@ -15,219 +15,124 @@
 
       <div class="ombalansering-wrap">
         <section class="sheet">
-          <form class="search" id="fi-filter-form" onsubmit="return false;">
-            <input
-              type="text"
-              id="fi-filter-input"
-              name="q"
-              value="{{ q }}"
-              placeholder="Filtrera på depånummer"
-              autocomplete="off"
-            />
+          <form class="search" id="fi-innehav-form" method="get" action="/ombalansering-fi">
             <input
               type="text"
               id="fi-innehav-input"
               name="innehav"
               value="{{ innehav }}"
-              placeholder="Filtrera på innehav"
+              placeholder="Sök innehav"
               autocomplete="off"
               list="fi-innehav-options"
             />
             <datalist id="fi-innehav-options">
               {% for opt in innehav_options %}<option value="{{ opt }}"></option>{% endfor %}
             </datalist>
-            <button type="submit">Filter</button>
+            <button type="submit">Visa</button>
           </form>
-          <div class="module-buttons">
-            <a class="module-btn export-btn" href="/ombalansering-fi/export">Exportera Excel</a>
-          </div>
-          <h2>Ombalansering FI</h2>
-          {% if rows and rows|length > 0 %}
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    {% for col in columns %}
-                      {% if col in ["vs target", "vs target %"] %}
-                        <th class="sortable" data-sort-col="{{ loop.index0 }}" style="cursor:pointer" title="Sortera">{{ col }} <span class="sort-ind"></span></th>
-                      {% else %}
-                        <th>{{ col }}</th>
-                      {% endif %}
-                    {% endfor %}
-                  </tr>
-                </thead>
-                <tbody>
-                  {% for row in rows %}
-                    <tr>
-                      {% for col in columns %}
-                        <td{% if col == "vs target %" %} data-val="{{ row[col] }}"{% elif col == "vs target" %} data-val="{{ row[col] }}"{% endif %}>
-                          {% if col == "vs target %" %}
-                            {{ "%+.0f"|format(row[col]) }}%
-                          {% elif col in ["Number", "Nummer"] %}
-                            <a href="/?q={{ row[col] }}" class="number-link">{{ format_cell(col, row[col]) }}</a>
-                          {% elif col == "Innehav" %}
-                            <a href="#" class="number-link fi-innehav-link" data-innehav="{{ row[col] }}" title="Visa depåer över +100%, under 50% och utan innehavet med FI-kassa > 3 poster">{{ row[col] }}</a>
-                          {% elif col == "vs target" %}
-                            {{ format_cell("Värde i SEK", row[col]) }}
-                          {% else %}
-                            {{ format_cell(col, row[col]) }}
-                          {% endif %}
-                        </td>
-                      {% endfor %}
-                    </tr>
-                  {% endfor %}
-                </tbody>
-              </table>
+          {% if innehav and not unknown_innehav %}
+            <div class="module-buttons">
+              <a class="module-btn export-btn" href="/ombalansering-fi/innehav-export?innehav={{ innehav | urlencode }}">Exportera Excel</a>
             </div>
+          {% endif %}
+          <h2>Ombalansering FI</h2>
+
+          {% if not innehav %}
+            <p class="fi-innehav-empty">Sök och välj ett innehav för att se avvikelser mot target.</p>
+          {% elif unknown_innehav %}
+            <p class="fi-innehav-empty">Hittade inget FI-innehav som heter "{{ innehav }}". Välj ett från listan.</p>
           {% else %}
-            <p class="empty"></p>
+            <div class="fi-innehav-body">
+              <h4 class="fi-innehav-subhead">Stora avvikelser <span class="fi-innehav-count-inline">({{ over|length + under|length }})</span></h4>
+              {% if over or under %}
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Number</th><th>Kund</th><th>Köp/Sälj</th><th>vs target</th><th>vs target %</th></tr></thead>
+                    <tbody>
+                      {% for group in [over, under] %}
+                        {% set outer_first = loop.first %}
+                        {% for r in group %}
+                          <tr{% if loop.first and not outer_first and over %} class="fi-innehav-split"{% endif %}>
+                            <td><a href="/?q={{ r['Number'] }}" class="number-link">{{ r['Number'] }}</a></td>
+                            <td>{{ r['Kund'] }}</td>
+                            <td>{{ r['Köp/Sälj'] }}</td>
+                            <td>{{ "+" if r['vs target'] > 0 else "" }}{{ "{:,.0f}".format(r['vs target']).replace(",", " ") }}</td>
+                            <td>{{ "%+.0f"|format(r['vs target %']) }}%</td>
+                          </tr>
+                        {% endfor %}
+                      {% endfor %}
+                    </tbody>
+                    <tfoot>
+                      {% set salj_sum = over | sum(attribute="vs target") %}
+                      {% set kop_sum = under | sum(attribute="vs target") %}
+                      <tr class="fi-innehav-split">
+                        <td colspan="2"><strong>Summa sälj</strong> ({{ over|length }})</td>
+                        <td>Sälj</td>
+                        <td><strong>{{ "+" if salj_sum > 0 else "" }}{{ "{:,.0f}".format(salj_sum).replace(",", " ") }}</strong></td>
+                        <td></td>
+                      </tr>
+                      <tr>
+                        <td colspan="2"><strong>Summa köp</strong> ({{ under|length }})</td>
+                        <td>Köp</td>
+                        <td><strong>{{ "{:,.0f}".format(kop_sum).replace(",", " ") }}</strong></td>
+                        <td></td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              {% else %}
+                <p class="fi-innehav-empty">Inga depåer</p>
+              {% endif %}
+
+              <h4 class="fi-innehav-subhead">Äger ej, FI-kassa &gt; 3 poster <span class="fi-innehav-count-inline">({{ missing|length }})</span></h4>
+              {% if missing %}
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Number</th><th>Kund</th><th>Kassa FI (matarkassa)</th><th>Position FI</th><th>Att köpa</th></tr></thead>
+                    <tbody>
+                      {% for r in missing %}
+                        <tr>
+                          <td><a href="/?q={{ r['Number'] }}" class="number-link">{{ r['Number'] }}</a></td>
+                          <td>{{ r['Kund'] }}</td>
+                          <td>{{ "{:,.0f}".format(r['Kassa FI']).replace(",", " ") }}{% if r['Matarkassa'] is not none %} ({{ "{:,.0f}".format(r['Matarkassa']).replace(",", " ") }}){% endif %}</td>
+                          <td>{{ "{:,.0f}".format(r['Position FI']).replace(",", " ") }}</td>
+                          <td>{{ "%.1f"|format(r['Att köpa']) }}</td>
+                        </tr>
+                      {% endfor %}
+                    </tbody>
+                    <tfoot>
+                      {% set kassa_sum = missing | sum(attribute="Kassa FI") %}
+                      {% set pos_sum = missing | sum(attribute="Position FI") %}
+                      <tr class="fi-innehav-split">
+                        <td colspan="2"><strong>Summa</strong> ({{ missing|length }})</td>
+                        <td><strong>{{ "{:,.0f}".format(kassa_sum).replace(",", " ") }}</strong></td>
+                        <td><strong>{{ "{:,.0f}".format(pos_sum).replace(",", " ") }}</strong></td>
+                        <td></td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              {% else %}
+                <p class="fi-innehav-empty">Inga depåer</p>
+              {% endif %}
+            </div>
           {% endif %}
         </section>
       </div>
     </main>
 
-    <div class="modal-backdrop" id="fi-innehav-backdrop"></div>
-    <div class="modal-card fi-innehav-modal" id="fi-innehav-modal" role="dialog" aria-modal="true" aria-labelledby="fi-innehav-title">
-      <div class="modal-header">
-        <h3 id="fi-innehav-title"></h3>
-        <div class="fi-innehav-actions">
-          <a class="modal-close" id="fi-innehav-export" href="#" title="Exportera tabellerna till Excel">Excel</a>
-          <button type="button" class="modal-close" id="fi-innehav-close">Stäng</button>
-        </div>
-      </div>
-      <div class="fi-innehav-body">
-        <div id="fi-innehav-list"></div>
-        <h4 class="fi-innehav-subhead">Äger ej, FI-kassa &gt; 3 poster <span class="fi-innehav-count-inline" id="fi-cash-count"></span></h4>
-        <div id="fi-cash-list"></div>
-      </div>
-    </div>
-
-    <script id="fi-rows-data" type="application/json">{{ rows | tojson }}</script>
-    <script id="fi-held-data" type="application/json">{{ held_map | tojson }}</script>
-    <script id="fi-cash-data" type="application/json">{{ fi_cash_rows | tojson }}</script>
     <script>
       (() => {
-        const input = document.getElementById("fi-filter-input");
-        const innehavInput = document.getElementById("fi-innehav-input");
-        const body = document.querySelector(".ombalansering-wrap tbody");
-        if (!input || !body) return;
-        const innehavIdx = {{ columns.index("Innehav") }};
-        const apply = () => {
-          const q = input.value.trim();
-          const ih = (innehavInput.value || "").trim().toLowerCase();
-          body.querySelectorAll("tr").forEach((tr) => {
-            const num = tr.cells[0] ? tr.cells[0].textContent.trim() : "";
-            const name = tr.cells[innehavIdx] ? tr.cells[innehavIdx].textContent.trim().toLowerCase() : "";
-            const ok = (!q || num.startsWith(q)) && (!ih || name.includes(ih));
-            tr.style.display = ok ? "" : "none";
-          });
-        };
-        input.addEventListener("input", apply);
-        innehavInput.addEventListener("input", apply);
-        apply();
-
-        // Innehav drill-down: depåer > +100% and < 50% of target in the clicked holding
-        const allRows = JSON.parse(document.getElementById("fi-rows-data").textContent || "[]");
-        const modal = document.getElementById("fi-innehav-modal");
-        const backdrop = document.getElementById("fi-innehav-backdrop");
-        const fmtSek = (v) => (v > 0 ? "+" : "") + Math.round(v).toLocaleString("sv-SE");
-        const fmtPct = (v) => (v > 0 ? "+" : "") + Math.round(v) + "%";
-        // Each depå's FI holdings, and depåer with FI-kassa > 3 poster
-        const heldMap = JSON.parse(document.getElementById("fi-held-data").textContent || "{}");
-        const cashRows = JSON.parse(document.getElementById("fi-cash-data").textContent || "[]");
-        const renderList = (el, groups, headers, toCells) => {
-          if (!groups.some((g) => g.length)) {
-            el.innerHTML = '<p class="fi-innehav-empty">Inga depåer</p>';
-            return;
+        // Picking a holding from the list shows it right away.
+        const form = document.getElementById("fi-innehav-form");
+        const input = document.getElementById("fi-innehav-input");
+        const options = new Set(Array.from(document.querySelectorAll("#fi-innehav-options option")).map((o) => o.value));
+        let last = input.value;
+        input.addEventListener("input", () => {
+          if (input.value !== last && options.has(input.value)) {
+            last = input.value;
+            form.submit();
           }
-          const table = document.createElement("table");
-          table.innerHTML = "<thead><tr>" + headers.map((h) => "<th>" + h + "</th>").join("") + "</tr></thead>";
-          const tb = document.createElement("tbody");
-          const items = [];
-          groups.forEach((g) => {
-            g.forEach((r, i) => items.push({ r, split: i === 0 && items.length > 0 }));
-          });
-          items.forEach(({ r, split }) => {
-            const tr = document.createElement("tr");
-            if (split) tr.className = "fi-innehav-split";
-            const cells = toCells(r);
-            cells.forEach((c, i) => {
-              const td = document.createElement("td");
-              if (i === 0) {
-                const a = document.createElement("a");
-                a.href = "/?q=" + encodeURIComponent(c);
-                a.className = "number-link";
-                a.textContent = c;
-                td.appendChild(a);
-              } else {
-                td.textContent = c;
-              }
-              tr.appendChild(td);
-            });
-            tb.appendChild(tr);
-          });
-          table.appendChild(tb);
-          el.replaceChildren(table);
-        };
-        const openModal = (holding) => {
-          const matches = allRows.filter((r) => r.Innehav === holding);
-          const over = matches.filter((r) => r["vs target %"] > 100).sort((a, b) => b["vs target %"] - a["vs target %"]);
-          const under = matches.filter((r) => r["vs target %"] < -50).sort((a, b) => a["vs target %"] - b["vs target %"]);
-          document.getElementById("fi-innehav-title").textContent = holding;
-          document.getElementById("fi-innehav-export").href =
-            "/ombalansering-fi/innehav-export?innehav=" + encodeURIComponent(holding);
-          renderList(
-            document.getElementById("fi-innehav-list"),
-            [over, under],
-            ["Number", "Kund", "vs target", "vs target %"],
-            (r) => [r.Number, r.Kund, fmtSek(r["vs target"]), fmtPct(r["vs target %"])]
-          );
-          const missing = cashRows
-            .filter((r) => !(heldMap[r.Number] || []).includes(holding))
-            .sort((a, b) => b["Att köpa"] - a["Att köpa"]);
-          document.getElementById("fi-cash-count").textContent = "(" + missing.length + ")";
-          renderList(
-            document.getElementById("fi-cash-list"),
-            [missing],
-            ["Number", "Kund", "Kassa FI", "Position FI"],
-            (r) => [
-              r.Number,
-              r.Kund,
-              Math.round(r["Kassa FI"]).toLocaleString("sv-SE") +
-                (r.Matarkassa != null ? " (" + Math.round(r.Matarkassa).toLocaleString("sv-SE") + ")" : ""),
-              Math.round(r["Position FI"]).toLocaleString("sv-SE"),
-            ]
-          );
-          modal.classList.add("open");
-          backdrop.classList.add("show");
-        };
-        const closeModal = () => {
-          modal.classList.remove("open");
-          backdrop.classList.remove("show");
-        };
-        body.addEventListener("click", (e) => {
-          const link = e.target.closest(".fi-innehav-link");
-          if (!link) return;
-          e.preventDefault();
-          openModal(link.dataset.innehav);
-        });
-        document.getElementById("fi-innehav-close").addEventListener("click", closeModal);
-        backdrop.addEventListener("click", closeModal);
-        document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
-
-        // Sort by clicking vs target / vs target % headers (asc -> desc -> asc)
-        document.querySelectorAll("th.sortable").forEach((th) => {
-          let dir = 1;
-          th.addEventListener("click", () => {
-            const idx = Number(th.dataset.sortCol);
-            const trs = Array.from(body.querySelectorAll("tr"));
-            const val = (tr) => parseFloat(tr.cells[idx].dataset.val) || 0;
-            trs.sort((a, b) => dir * (val(a) - val(b)));
-            trs.forEach((tr) => body.appendChild(tr));
-            document.querySelectorAll("th.sortable .sort-ind").forEach((s) => (s.textContent = ""));
-            th.querySelector(".sort-ind").textContent = dir === 1 ? "▲" : "▼";
-            dir = -dir;
-          });
         });
       })();
 

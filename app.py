@@ -4,7 +4,7 @@ import logging
 import re
 
 from io import BytesIO
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import json
 import pandas as pd
 import sqlite3
@@ -65,6 +65,10 @@ def log_db_path_on_startup():
         size,
     )
     _ensure_edgedata_schema()
+    try:
+        _migrate_mandat_sheet_flags()
+    except Exception:
+        logging.getLogger("uvicorn.error").exception("[mandat] failed to migrate sheet flags")
 
 
 def _find_header_row(raw_df: pd.DataFrame, header_keys: list[str]) -> int:
@@ -330,22 +334,193 @@ def _sizing_basis(holdings_total: float, malkapital) -> float:
     return max(target, holdings_total) if target > 0 else holdings_total
 
 
-def _load_mandat_dyn() -> pd.DataFrame:
+def _migrate_mandat_sheet_flags() -> None:
+    """One-time move of flag columns (dynamisk/coresv/...) out of the Mandat
+    table into mandat_flags, so flags live in one place. Values already in
+    mandat_flags win; the sheet only fills numbers/cells missing there (same
+    precedence the pages used when they merged both). Also drops the old
+    mandat_dyn cache table: dynamic weights are now computed on read."""
     if not DB_PATH.exists():
-        return pd.DataFrame()
-    with sqlite3.connect(DB_PATH) as conn:
-        if not _table_exists(conn, "mandat_dyn"):
-            return pd.DataFrame()
-        return pd.read_sql_query('SELECT * FROM "mandat_dyn"', conn)
-
-
-def _save_mandat_dyn(rows: list[dict]) -> None:
-    if not rows:
         return
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    df = pd.DataFrame(rows)
     with sqlite3.connect(DB_PATH) as conn:
-        df.to_sql("mandat_dyn", conn, if_exists="replace", index=False)
+        if _table_exists(conn, "mandat_dyn"):
+            conn.execute('DROP TABLE "mandat_dyn"')
+    mandat = _load_sheet_from_db("Mandat")
+    sheet_flag_cols = [c for c in mandat.columns if c in FLAG_COLUMNS or c == "coreva"]
+    if mandat.empty or not sheet_flag_cols:
+        return
+    number_col = "Number" if "Number" in mandat.columns else "Nummer"
+    existing = _load_mandat_flags()
+    existing_map: dict[str, dict] = {}
+    if not existing.empty and "number" in existing.columns:
+        for _, r in existing.iterrows():
+            existing_map[str(r.get("number", "")).strip()] = r.to_dict()
+    to_save: dict[str, dict[str, int]] = {}
+    for _, r in mandat.iterrows():
+        number = str(r.get(number_col, "")).strip()
+        if not number or number.lower() == "nan":
+            continue
+        current = existing_map.get(number, {})
+        values = {}
+        for col in FLAG_COLUMNS:
+            db_col = FLAG_DB_MAP[col]
+            table_val = current.get(db_col)
+            if table_val is not None and not pd.isna(table_val):
+                values[col] = int(_to_float(table_val) or 0)
+                continue
+            sheet_val = r.get(col, r.get(db_col))
+            values[col] = 1 if (_to_float(sheet_val) or 0) == 1 else 0
+        to_save[number] = values
+    if to_save:
+        _save_mandat_flags(to_save)
+    _save_mandat_table(mandat.drop(columns=sheet_flag_cols))
+
+
+def _load_flags_frame(number_col: str) -> pd.DataFrame:
+    """mandat_flags keyed on number_col, with app-side column names."""
+    flags_df = _load_mandat_flags()
+    if flags_df.empty or "number" not in flags_df.columns:
+        return pd.DataFrame(columns=[number_col] + FLAG_COLUMNS)
+    flags_df = flags_df.rename(columns={"number": number_col, "coreva": "corevä"})
+    flags_df[number_col] = flags_df[number_col].astype(str).str.strip()
+    keep = [number_col] + [c for c in FLAG_COLUMNS if c in flags_df.columns]
+    return flags_df[keep].drop_duplicates(subset=[number_col], keep="last")
+
+
+def _strategi_module_vals() -> dict:
+    try:
+        strategi_df = _load_strategi()
+    except Exception:
+        return {}
+    if strategi_df.empty:
+        return {}
+    row = strategi_df.iloc[0].where(pd.notna(strategi_df.iloc[0]), "")
+    return {
+        "coresv": _to_float(row.get("Core Sverige", 0)) or 0,
+        "corevä": _to_float(row.get("Core Världen", 0)) or 0,
+        "edge": _to_float(row.get("Edge", 0)) or 0,
+        "alts": _to_float(row.get("Alternativa", 0)) or 0,
+    }
+
+
+def _depa_value_lookup():
+    """number -> the depå's current total value in SEK (same basis as the
+    holdings_total the pages use)."""
+    detaljerat = _load_sheet("Detaljerat")
+    taggar_df = _load_sheet("Taggar")
+    taggar_map: dict = {}
+    currency_map: dict = {}
+    if "Short Name" in taggar_df.columns:
+        for _, row in taggar_df.iterrows():
+            key = _normalize_key(row.get("Short Name", ""))
+            if not key:
+                continue
+            taggar_map[key] = row.to_dict()
+            kurs = pd.to_numeric(row.get("Kurs", None), errors="coerce")
+            if pd.notna(kurs):
+                currency_map[key] = float(kurs)
+    metrics_for = _holdings_metrics(detaljerat, taggar_map, currency_map)
+
+    def value(number) -> float:
+        hm = metrics_for(number)
+        return float(hm["holdings_total"] or 0.0) if hm is not None else 0.0
+
+    return value
+
+
+def _fi_kr_amount(row) -> float:
+    return _to_float(row.get(FI_KR_COLUMN, 0)) or 0.0
+
+
+EFFECTIVE_WEIGHT_COLUMNS = {
+    "FI": "eff_FI",
+    "CS": "eff_CS",
+    "CV": "eff_CV",
+    "Ed": "eff_Ed",
+    "Alt": "eff_Alt",
+    "Övr": "eff_Övr",
+}
+DYN_COLUMN_FOR = {"CS": "dynCS", "CV": "dynCV", "Ed": "dynEd", "Alt": "dynAlt"}
+
+
+def _with_effective_weights(mandat: pd.DataFrame, strategi_vals: dict | None = None) -> pd.DataFrame:
+    """The one place a depå's module weights are resolved.
+
+    Returns a copy of the Mandat frame with:
+      - flag columns (dynamisk, coresv, corevä, edge, alts) from mandat_flags
+      - dynCS/dynCV/dynEd/dynAlt computed live by _compute_dyn_weights
+      - eff_FI, eff_CS, eff_CV, eff_Ed, eff_Alt, eff_Övr: the weight every
+        page should use (dyn* when dynamisk=1, else the static cell as-is;
+        Övr always static; FI static unless the depå has FI kr set)
+      - fi_kr_mode: 1 when FI is a fixed SEK amount (FI kr) for that depå
+    """
+    df = mandat.copy()
+    if df.empty and len(df.columns) == 0:
+        return df
+    number_col = "Number" if "Number" in df.columns else "Nummer"
+    if number_col not in df.columns:
+        df[number_col] = ""
+    df[number_col] = df[number_col].astype(str).str.strip()
+
+    flags = _load_flags_frame(number_col)
+    sheet_flags = [c for c in FLAG_COLUMNS + ["coreva"] if c in df.columns]
+    if sheet_flags:
+        # Legacy rows (not yet migrated): keep as fallback for numbers
+        # missing in mandat_flags.
+        legacy = df[[number_col] + sheet_flags].rename(columns={"coreva": "corevä"})
+        df = df.drop(columns=sheet_flags)
+    else:
+        legacy = None
+    df = df.merge(flags, on=number_col, how="left")
+    for col in FLAG_COLUMNS:
+        if col not in df.columns:
+            df[col] = pd.NA
+        if legacy is not None and col in legacy.columns:
+            df[col] = df[col].fillna(pd.Series(legacy[col].values, index=df.index))
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
+
+    for col in MANDAT_ALLOCATION_COLUMNS:
+        if col not in df.columns:
+            df[col] = 0
+
+    if strategi_vals is None:
+        strategi_vals = _strategi_module_vals()
+
+    # FI kr depåer: FI is a fixed SEK amount, so its weight drifts with the
+    # depå's value. FI weight = min(FI kr / depå value, 1 - Övr). Fixed module
+    # numbers stay % of the total; dynamic modules share what is left.
+    records = df.to_dict(orient="records")
+    fi_kr_mode = [0] * len(records)
+    if any(_fi_kr_amount(r) > 0 for r in records):
+        value_of = _depa_value_lookup()
+        for i, rec in enumerate(records):
+            fi_kr = _fi_kr_amount(rec)
+            if fi_kr <= 0:
+                continue
+            fi_kr_mode[i] = 1
+            ovr = _to_float(rec.get("Övr", 0)) or 0.0
+            cap = max(1.0 - ovr, 0.0)
+            total = value_of(rec.get(number_col, ""))
+            fi_w = min(fi_kr / total, cap) if total > 0 else cap
+            rec["FI"] = fi_w
+    df["fi_kr_mode"] = fi_kr_mode
+
+    dyn_records = [_compute_dyn_weights(r, strategi_vals) for r in records]
+    for dcol in DYN_COLUMN_FOR.values():
+        df[dcol] = [rec[dcol] for rec in dyn_records] if dyn_records else []
+
+    is_dyn = (df["dynamisk"] == 1).tolist()
+    for base, eff in EFFECTIVE_WEIGHT_COLUMNS.items():
+        dcol = DYN_COLUMN_FOR.get(base)
+        df[eff] = pd.Series(
+            [
+                dyn_records[i][dcol] if (dcol and is_dyn[i]) else records[i].get(base)
+                for i in range(len(records))
+            ],
+            index=df.index,
+            dtype=object,
+        )
+    return df
 
 
 def _compute_dyn_weights(row: dict, strategi_vals: dict) -> dict:
@@ -421,11 +596,8 @@ def _prepare_mandat_rows_for_compliance(q: str = "") -> tuple[list[dict], str]:
         return [], "Number"
     df = _ensure_mandat_schema(df)
     number_col = "Number" if "Number" in df.columns else "Nummer"
-    for col in FLAG_COLUMNS:
-        if col not in df.columns:
-            df[col] = 0
     for col in MANDAT_BOOL_COLUMNS:
-        if col not in df.columns:
+        if col not in df.columns and col not in FLAG_COLUMNS:
             df[col] = 0
     bool_cols = [
         "RG7>25",
@@ -454,28 +626,7 @@ def _prepare_mandat_rows_for_compliance(q: str = "") -> tuple[list[dict], str]:
                 except (TypeError, ValueError):
                     return 1
             df[col] = df[col].apply(_to_bool_int)
-    flags_df = _load_mandat_flags()
-    if not flags_df.empty and number_col in df.columns and "number" in flags_df.columns:
-        flags_df = flags_df.rename(
-            columns={
-                "number": number_col,
-                "dynamisk": "dynamisk",
-                "coresv": "coresv",
-                "coreva": "corevä",
-                "edge": "edge",
-                "alts": "alts",
-            }
-        )
-        flags_df[number_col] = flags_df[number_col].astype(str).str.strip()
-        df[number_col] = df[number_col].astype(str).str.strip()
-        df = df.merge(flags_df, on=number_col, how="left", suffixes=("", "_flag"))
-        for col in FLAG_COLUMNS:
-            flag_col = f"{col}_flag"
-            if flag_col in df.columns:
-                df[col] = df[flag_col].fillna(df[col])
-                df.drop(columns=[flag_col], inplace=True)
-        for col in FLAG_COLUMNS:
-            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
+    df = _with_effective_weights(df)
     df = df.where(pd.notna(df), "")
     if q and number_col in df.columns:
         df = df[df[number_col].astype(str).str.strip() == q.strip()]
@@ -984,7 +1135,8 @@ def _get_mandat_rules_text(mandat_value: str) -> list[str]:
 
 TAGGAR_COLUMNS = ["Short Name", "Modul", "Tillgångsslag", "RG", "Kurs", "Modellnamn", "Api", "Sektor", "Kupong", "FX"]
 MANDAT_BOOL_COLUMNS = ["dynamisk", "coresv", "corevä", "edge", "alts", "RG7>25", "20%", "Akt>75", "Akt>25", "Alt>50", "Rä != 0", "Alt!= 0"]
-MANDAT_ALLOCATION_COLUMNS = ["FI", "CS", "CV", "Ed", "Alt", "Övr"]
+FI_KR_COLUMN = "FI kr"
+MANDAT_ALLOCATION_COLUMNS = ["FI", FI_KR_COLUMN, "CS", "CV", "Ed", "Alt", "Övr"]
 
 
 def _ensure_mandat_schema(df: pd.DataFrame, persist: bool = False) -> pd.DataFrame:
@@ -1050,6 +1202,33 @@ def _save_taggar_table(df: pd.DataFrame) -> None:
         df.to_sql("taggar", conn, if_exists="replace", index=False)
 
 
+FI_KR_NEEDS_DYNAMIC_MSG = (
+    "FI kr kan bara sparas om depån har minst en dynamisk modul: bocka i "
+    "dynamisk och minst en modul (coresv/corevä/edge/alts) som saknar fast vikt."
+)
+
+
+def _fi_kr_problem(values: dict, flags: dict) -> str | None:
+    """FI kr is only allowed when at least one module floats (dynamisk=1,
+    module flag on, and no fixed weight in that module's cell) - otherwise
+    nothing absorbs FI's drift and the depå stops summing to 100%."""
+    if (_to_float(values.get(FI_KR_COLUMN, 0)) or 0) <= 0:
+        return None
+    if (_to_float(flags.get("dynamisk", 0)) or 0) == 1:
+        for flag_col, static_col in (("coresv", "CS"), ("corevä", "CV"), ("edge", "Ed"), ("alts", "Alt")):
+            if (_to_float(flags.get(flag_col, 0)) or 0) == 1 and not (_to_float(values.get(static_col, 0)) or 0):
+                return None
+    return FI_KR_NEEDS_DYNAMIC_MSG
+
+
+def _redirect_with_error(request: Request, message: str) -> RedirectResponse:
+    referer = request.headers.get("referer", "/mandat")
+    parts = urlsplit(referer)
+    query = [(k, v) for k, v in parse_qsl(parts.query) if k != "error"]
+    query.append(("error", message))
+    return RedirectResponse(urlunsplit(parts._replace(query=urlencode(query))), status_code=303)
+
+
 @app.post("/mandat-flags")
 async def mandat_flags(request: Request):
     form = await request.form()
@@ -1066,6 +1245,18 @@ async def mandat_flags(request: Request):
             flags[number][col] = 1 if str(value) == "1" else 0
 
     if flags:
+        mandat = _load_mandat_table()
+        number_col = "Number" if "Number" in mandat.columns else "Nummer"
+        rows_by_number = {}
+        if not mandat.empty and number_col in mandat.columns:
+            for rec in mandat.to_dict(orient="records"):
+                rows_by_number[_normalize_number_value(rec.get(number_col, ""))] = rec
+        current = _load_flags_frame("number").set_index("number").to_dict(orient="index")
+        for number, new_flags in flags.items():
+            merged = {**current.get(str(number).strip(), {}), **new_flags}
+            problem = _fi_kr_problem(rows_by_number.get(_normalize_number_value(number), {}), merged)
+            if problem:
+                return _redirect_with_error(request, f"{number}: {problem}")
         _save_mandat_flags(flags)
 
     referer = request.headers.get("referer", "/mandat")
@@ -1096,7 +1287,8 @@ async def mandat_save_row(request: Request):
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    # Update main Mandat table fields
+    # Update main Mandat table fields (flags live only in mandat_flags)
+    df = df.drop(columns=[c for c in df.columns if c in FLAG_COLUMNS or c == "coreva"])
     for col in df.columns:
         key = f"row__{raw_number}__{col}"
         if col in MANDAT_BOOL_COLUMNS:
@@ -1104,15 +1296,16 @@ async def mandat_save_row(request: Request):
         elif key in form:
             df.loc[mask, col] = _coerce_cell_for_column(df, col, form.get(key))
 
-    _save_mandat_table(df)
-
-    # Update flags table if present in form
     flags = {}
     for col in FLAG_COLUMNS:
         key = f"row__{raw_number}__{col}"
         flags[col] = 1 if key in form else 0
-    if flags:
-        _save_mandat_flags({number: flags})
+    problem = _fi_kr_problem(df.loc[mask].iloc[0].to_dict(), flags)
+    if problem:
+        return _redirect_with_error(request, f"{number}: {problem}")
+
+    _save_mandat_table(df)
+    _save_mandat_flags({number: flags})
 
     referer = request.headers.get("referer", "/mandat")
     return RedirectResponse(referer, status_code=303)
@@ -1128,6 +1321,7 @@ async def mandat_add(request: Request):
         return RedirectResponse(request.headers.get("referer", "/mandat"), status_code=303)
     if df.empty:
         df = pd.DataFrame(columns=df.columns if len(df.columns) else [number_col])
+    df = df.drop(columns=[c for c in df.columns if c in FLAG_COLUMNS or c == "coreva"])
     row = {}
     for col in df.columns:
         if col in MANDAT_BOOL_COLUMNS:
@@ -1135,9 +1329,12 @@ async def mandat_add(request: Request):
         else:
             row[col] = _coerce_cell_for_column(df, col, form.get(col, ""))
     row[number_col] = number
+    flags = {col: (1 if col in form else 0) for col in FLAG_COLUMNS}
+    problem = _fi_kr_problem(row, flags)
+    if problem:
+        return _redirect_with_error(request, f"{number}: {problem}")
     df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
     _save_mandat_table(df)
-    flags = {col: (1 if col in form else 0) for col in FLAG_COLUMNS}
     _save_mandat_flags({number: flags})
     return RedirectResponse(request.headers.get("referer", "/mandat"), status_code=303)
 
@@ -1702,60 +1899,8 @@ async def strategi_update(request: Request):
         df = pd.DataFrame([data])
         with sqlite3.connect(DB_PATH) as conn:
             df.to_sql("strategi", conn, if_exists="replace", index=False)
-        # Recompute dynamic allocations for all Mandat rows using new strategy values
-        mandat_df = _load_mandat_table()
-        if not mandat_df.empty:
-            number_col = "Number" if "Number" in mandat_df.columns else "Nummer"
-            flags_df = _load_mandat_flags()
-            if not flags_df.empty and number_col in mandat_df.columns and "number" in flags_df.columns:
-                flags_df = flags_df.rename(
-                    columns={
-                        "number": number_col,
-                        "dynamisk": "dynamisk",
-                        "coresv": "coresv",
-                        "coreva": "corevä",
-                        "edge": "edge",
-                        "alts": "alts",
-                    }
-                )
-                flags_df[number_col] = flags_df[number_col].astype(str).str.strip()
-                mandat_df[number_col] = mandat_df[number_col].astype(str).str.strip()
-                mandat_df = mandat_df.merge(flags_df, on=number_col, how="left", suffixes=("", "_flag"))
-                for col in ["dynamisk", "coresv", "corevä", "edge", "alts"]:
-                    flag_col = f"{col}_flag"
-                    if flag_col in mandat_df.columns:
-                        if col in mandat_df.columns:
-                            mandat_df[col] = mandat_df[flag_col].fillna(mandat_df[col])
-                        else:
-                            mandat_df[col] = mandat_df[flag_col]
-                        mandat_df.drop(columns=[flag_col], inplace=True)
-                if "coreva" in mandat_df.columns and "corevä" not in mandat_df.columns:
-                    mandat_df = mandat_df.rename(columns={"coreva": "corevä"})
-
-            for col in ["dynamisk", "coresv", "corevä", "edge", "alts"]:
-                if col not in mandat_df.columns:
-                    mandat_df[col] = 0
-
-            strategi_vals = {
-                "coresv": _to_float(data.get("Core Sverige", 0)) or 0,
-                "corevä": _to_float(data.get("Core Världen", 0)) or 0,
-                "edge": _to_float(data.get("Edge", 0)) or 0,
-                "alts": _to_float(data.get("Alternativa", 0)) or 0,
-            }
-
-            for col in ["FI", "CS", "CV", "Ed", "Alt", "Övr"]:
-                if col not in mandat_df.columns:
-                    mandat_df[col] = 0
-
-            dyn_rows = []
-            if number_col in mandat_df.columns:
-                for _, row in mandat_df.iterrows():
-                    number_val = str(row.get(number_col, "")).strip()
-                    if not number_val:
-                        continue
-                    weights = _compute_dyn_weights(row.to_dict(), strategi_vals)
-                    dyn_rows.append({"number": number_val, **weights})
-            _save_mandat_dyn(dyn_rows)
+        # Dynamic Mandat weights are computed on read (_with_effective_weights),
+        # so nothing to recompute here.
 
     referer = request.headers.get("referer", "/dashboard")
     return RedirectResponse(referer, status_code=303)
@@ -1810,6 +1955,7 @@ async def import_excel(request: Request, excel_file: UploadFile = File(default=N
     if excel_file is not None and excel_file.filename:
         uploaded_content = await excel_file.read()
     _import_excel_to_db(uploaded_content)
+    _migrate_mandat_sheet_flags()
     referer = request.headers.get("referer", "/")
     return RedirectResponse(referer, status_code=303)
 
@@ -2701,9 +2847,7 @@ def index(request: Request, q: str = ""):
     overview_compliance_breaches: list[str] = []
     overview_compliance_tooltip = ""
     overview_compliance_tooltip_lines: list[str] = []
-    dyn_df = _load_mandat_dyn()
     value_series = None
-    flags_df = _load_mandat_flags()
     matched_numbers: list[str] = []
 
     mandat_lookup = _load_sheet("Mandat")
@@ -2879,37 +3023,8 @@ def index(request: Request, q: str = ""):
             continue
 
         if sheet == "Mandat":
-            if not flags_df.empty and "number" in flags_df.columns:
-                flags_merge = flags_df.rename(columns={"number": number_col}).copy()
-                flags_merge[number_col] = flags_merge[number_col].astype(str).str.strip()
-                df[number_col] = df[number_col].astype(str).str.strip()
-                df = df.merge(flags_merge, on=number_col, how="left", suffixes=("", "_flag"))
-                for col in ["dynamisk", "coresv", "coreva", "edge", "alts"]:
-                    flag_col = f"{col}_flag"
-                    if flag_col in df.columns:
-                        if col in df.columns:
-                            df[col] = df[flag_col].fillna(df[col])
-                        else:
-                            df[col] = df[flag_col]
-                        df.drop(columns=[flag_col], inplace=True)
-                if "coreva" in df.columns and "corevä" not in df.columns:
-                    df = df.rename(columns={"coreva": "corevä"})
-            if not dyn_df.empty and "number" in dyn_df.columns:
-                dyn_merge = dyn_df.rename(columns={"number": number_col}).copy()
-                dyn_merge[number_col] = dyn_merge[number_col].astype(str).str.strip()
-                df[number_col] = df[number_col].astype(str).str.strip()
-                df = df.merge(dyn_merge, on=number_col, how="left", suffixes=("", "_dyn"))
-                for col in ["dynCS", "dynCV", "dynEd", "dynAlt"]:
-                    dyn_col = f"{col}_dyn"
-                    if dyn_col in df.columns:
-                        if col in df.columns:
-                            df[col] = df[dyn_col].fillna(df[col])
-                        else:
-                            df[col] = df[dyn_col].fillna(0)
-                        df.drop(columns=[dyn_col], inplace=True)
-            for col in ["dynamisk", "coresv", "corevä", "edge", "alts", "dynCS", "dynCV", "dynEd", "dynAlt"]:
-                if col not in df.columns:
-                    df[col] = 0
+            df = _with_effective_weights(df)
+            number_col = "Number" if "Number" in df.columns else "Nummer"
 
         if number:
             mask = _normalize_number(df[number_col]) == number
@@ -3155,13 +3270,12 @@ def index(request: Request, q: str = ""):
                     "Förvaltningsnotering": row.get("Förvaltningsnotering", ""),
                     "FI-notering": row.get("FI-notering", ""),
                 }
-                use_dyn = _to_float(row.get("dynamisk", 0)) == 1
                 allocation = {
-                    "Alt": row.get("dynAlt" if use_dyn else "Alt", ""),
-                    "CS": row.get("dynCS" if use_dyn else "CS", ""),
-                    "CV": row.get("dynCV" if use_dyn else "CV", ""),
-                    "Ed": row.get("dynEd" if use_dyn else "Ed", ""),
-                    "Övr": row.get("Övr", ""),
+                    "Alt": row.get("eff_Alt", ""),
+                    "CS": row.get("eff_CS", ""),
+                    "CV": row.get("eff_CV", ""),
+                    "Ed": row.get("eff_Ed", ""),
+                    "Övr": row.get("eff_Övr", ""),
                 }
                 kund_value = row.get("Kund", "")
                 if kund_value:
@@ -3310,43 +3424,12 @@ def _build_fixed_income_context(sort_by: str = "att_kopa") -> dict:
     mandat = _load_sheet("Mandat")
     detaljerat = _load_sheet("Detaljerat")
     taggar_df = _load_sheet("Taggar")
-    flags_df = _load_sheet("mandat_flags")
-    dyn_df = _load_sheet("mandat_dyn")
 
     number_col = "Number" if "Number" in mandat.columns else "Nummer"
     if not mandat.empty and number_col not in mandat.columns:
         mandat[number_col] = ""
 
-    if not flags_df.empty and "number" in flags_df.columns:
-        flags_merge = flags_df.rename(columns={"number": number_col}).copy()
-        flags_merge[number_col] = flags_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(flags_merge, on=number_col, how="left", suffixes=("", "_flag"))
-        merged_col = "dynamisk_flag"
-        if merged_col in mandat.columns:
-            if "dynamisk" in mandat.columns:
-                mandat["dynamisk"] = mandat[merged_col].fillna(mandat["dynamisk"])
-            else:
-                mandat["dynamisk"] = mandat[merged_col].fillna(0)
-            mandat.drop(columns=[merged_col], inplace=True)
-
-    if not dyn_df.empty and "number" in dyn_df.columns:
-        dyn_merge = dyn_df.rename(columns={"number": number_col}).copy()
-        dyn_merge[number_col] = dyn_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(dyn_merge, on=number_col, how="left", suffixes=("", "_dyn"))
-        for dcol in ["dynCS", "dynCV", "dynEd", "dynAlt"]:
-            dcol_dyn = f"{dcol}_dyn"
-            if dcol_dyn in mandat.columns:
-                if dcol in mandat.columns:
-                    mandat[dcol] = mandat[dcol_dyn].fillna(mandat[dcol])
-                else:
-                    mandat[dcol] = mandat[dcol_dyn].fillna(0)
-                mandat.drop(columns=[dcol_dyn], inplace=True)
-
-    for col in ["dynamisk", "Alt", "CS", "CV", "Ed", "Övr", "dynAlt", "dynCS", "dynCV", "dynEd"]:
-        if col not in mandat.columns:
-            mandat[col] = 0
+    mandat = _with_effective_weights(mandat)
 
     target_kapital_df = _load_mandat_target_kapital()
     mandat[TARGET_KAPITAL_COLUMN] = 0.0
@@ -3413,13 +3496,12 @@ def _build_fixed_income_context(sort_by: str = "att_kopa") -> dict:
                 portfolio_other_sum = (alt_total + cs_total + cv_total + edge_total + ovrigt_total) / holdings_total
             valuta_total = hm["valuta_total"]
 
-        use_dyn = _to_float(row.get("dynamisk", 0)) == 1
         allocation = {
-            "Alt": row.get("dynAlt" if use_dyn else "Alt", ""),
-            "CS": row.get("dynCS" if use_dyn else "CS", ""),
-            "CV": row.get("dynCV" if use_dyn else "CV", ""),
-            "Ed": row.get("dynEd" if use_dyn else "Ed", ""),
-            "Övr": row.get("Övr", ""),
+            "Alt": row.get("eff_Alt", ""),
+            "CS": row.get("eff_CS", ""),
+            "CV": row.get("eff_CV", ""),
+            "Ed": row.get("eff_Ed", ""),
+            "Övr": row.get("eff_Övr", ""),
         }
         model_sum = sum(
             v for v in [
@@ -3437,6 +3519,12 @@ def _build_fixed_income_context(sort_by: str = "att_kopa") -> dict:
         _fi_divisor = 25 if _fim > 0.70 else 20 if _fim > 0.50 else 15 if _fim > 0.30 else 10
         sizing_basis = _sizing_basis(holdings_total, row.get(TARGET_KAPITAL_COLUMN, 0))
         fi_model_value = sizing_basis * _fim if sizing_basis else 0.0
+        if row.get("fi_kr_mode") == 1:
+            # FI kr depå: size positions from the fixed SEK amount, with the
+            # position count picked from its FI kr weight (not the drifted target).
+            fi_model_value = _fi_kr_amount(row)
+            _fi_w = _to_float(row.get("eff_FI", 0)) or 0.0
+            _fi_divisor = 25 if _fi_w > 0.70 else 20 if _fi_w > 0.50 else 15 if _fi_w > 0.30 else 10
         position_fi = fi_model_value / _fi_divisor if fi_model_value else 0.0
         fi_position_value = max(50000, round(position_fi / 50000) * 50000) if position_fi else 0.0
 
@@ -3782,8 +3870,6 @@ def _ombalansering_fi_data() -> tuple[list[dict], dict[str, list[str]], list[dic
     mandat = _load_sheet("Mandat")
     detaljerat = _load_sheet("Detaljerat")
     taggar_df = _load_sheet("Taggar")
-    flags_df = _load_mandat_flags()
-    dyn_df = _load_mandat_dyn()
 
     taggar_map = {}
     currency_map = {}
@@ -3801,36 +3887,7 @@ def _ombalansering_fi_data() -> tuple[list[dict], dict[str, list[str]], list[dic
     if not mandat.empty and number_col not in mandat.columns:
         mandat[number_col] = ""
 
-    if not flags_df.empty and "number" in flags_df.columns:
-        flags_merge = flags_df.rename(columns={"number": number_col}).copy()
-        flags_merge[number_col] = flags_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(flags_merge, on=number_col, how="left", suffixes=("", "_flag"))
-        merged_col = "dynamisk_flag"
-        if merged_col in mandat.columns:
-            if "dynamisk" in mandat.columns:
-                mandat["dynamisk"] = mandat[merged_col].fillna(mandat["dynamisk"])
-            else:
-                mandat["dynamisk"] = mandat[merged_col].fillna(0)
-            mandat.drop(columns=[merged_col], inplace=True)
-
-    if not dyn_df.empty and "number" in dyn_df.columns:
-        dyn_merge = dyn_df.rename(columns={"number": number_col}).copy()
-        dyn_merge[number_col] = dyn_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(dyn_merge, on=number_col, how="left", suffixes=("", "_dyn"))
-        for dcol in ["dynCS", "dynCV", "dynEd", "dynAlt"]:
-            dcol_dyn = f"{dcol}_dyn"
-            if dcol_dyn in mandat.columns:
-                if dcol in mandat.columns:
-                    mandat[dcol] = mandat[dcol_dyn].fillna(mandat[dcol])
-                else:
-                    mandat[dcol] = mandat[dcol_dyn].fillna(0)
-                mandat.drop(columns=[dcol_dyn], inplace=True)
-
-    for col in ["dynamisk", "Alt", "CS", "CV", "Ed", "Övr", "dynAlt", "dynCS", "dynCV", "dynEd"]:
-        if col not in mandat.columns:
-            mandat[col] = 0
+    mandat = _with_effective_weights(mandat)
 
     target_kapital_df = _load_mandat_target_kapital()
     mandat[TARGET_KAPITAL_COLUMN] = 0.0
@@ -3868,14 +3925,13 @@ def _ombalansering_fi_data() -> tuple[list[dict], dict[str, list[str]], list[dic
         ovrigt_total = float(t["övrigt"] or 0.0)
         portfolio_other_sum = (alt_total + cs_total + cv_total + edge_total + ovrigt_total) / holdings_total
 
-        use_dyn = _to_float(mrow.get("dynamisk", 0)) == 1
         model_sum = sum(
             v for v in [
-                _to_float(mrow.get("dynAlt" if use_dyn else "Alt", "")),
-                _to_float(mrow.get("dynCS" if use_dyn else "CS", "")),
-                _to_float(mrow.get("dynCV" if use_dyn else "CV", "")),
-                _to_float(mrow.get("dynEd" if use_dyn else "Ed", "")),
-                _to_float(mrow.get("Övr", "")),
+                _to_float(mrow.get("eff_Alt", "")),
+                _to_float(mrow.get("eff_CS", "")),
+                _to_float(mrow.get("eff_CV", "")),
+                _to_float(mrow.get("eff_Ed", "")),
+                _to_float(mrow.get("eff_Övr", "")),
             ]
             if v is not None
         )
@@ -3885,6 +3941,12 @@ def _ombalansering_fi_data() -> tuple[list[dict], dict[str, list[str]], list[dic
         _fi_divisor = 25 if _fim > 0.70 else 20 if _fim > 0.50 else 15 if _fim > 0.30 else 10
         sizing_basis = _sizing_basis(holdings_total, mrow.get(TARGET_KAPITAL_COLUMN, 0))
         fi_model_value = sizing_basis * _fim
+        if mrow.get("fi_kr_mode") == 1:
+            # FI kr depå: size positions from the fixed SEK amount, with the
+            # position count picked from its FI kr weight (not the drifted target).
+            fi_model_value = _fi_kr_amount(mrow)
+            _fi_w = _to_float(mrow.get("eff_FI", 0)) or 0.0
+            _fi_divisor = 25 if _fi_w > 0.70 else 20 if _fi_w > 0.50 else 15 if _fi_w > 0.30 else 10
         position_fi = fi_model_value / _fi_divisor if fi_model_value else 0.0
         fi_position_value = max(50000, round(position_fi / 50000) * 50000) if position_fi else 0.0
 
@@ -3931,24 +3993,43 @@ def _ombalansering_fi_data() -> tuple[list[dict], dict[str, list[str]], list[dic
     return rows, held_map, fi_cash_rows
 
 
-@app.get("/ombalansering-fi", response_class=HTMLResponse)
-def ombalansering_fi(request: Request, q: str = "", innehav: str = ""):
+def _fi_innehav_view(innehav: str) -> dict:
+    """What Ombalansering FI shows for one holding: depåer over +100% / under
+    -50% vs target in it, and depåer not holding it with FI-kassa > 3 poster."""
     rows, held_map, fi_cash_rows = _ombalansering_fi_data()
-    columns = ["Number", "Kund", "Köp/Sälj", "Innehav", "vs target", "vs target %"]
-    innehav_options = sorted({r["Innehav"] for r in rows}, key=str.lower)
+    options = sorted({h for held in held_map.values() for h in held}, key=str.lower)
+    if not innehav:
+        return {"options": options, "over": [], "under": [], "missing": []}
+    matches = [r for r in rows if r["Innehav"] == innehav]
+    over = sorted((r for r in matches if r["vs target %"] > 100), key=lambda r: -r["vs target %"])
+    under = sorted((r for r in matches if r["vs target %"] < -50), key=lambda r: r["vs target %"])
+    missing = sorted(
+        (r for r in fi_cash_rows if innehav not in held_map.get(r["Number"], [])),
+        key=lambda r: -r["Att köpa"],
+    )
+    return {"options": options, "over": over, "under": under, "missing": missing}
+
+
+@app.get("/ombalansering-fi", response_class=HTMLResponse)
+def ombalansering_fi(request: Request, innehav: str = ""):
+    innehav = innehav.strip()
+    view = _fi_innehav_view(innehav)
+    if innehav and innehav not in view["options"]:
+        view = {**view, "over": [], "under": [], "missing": []}
+        unknown = True
+    else:
+        unknown = False
     return templates.TemplateResponse(
         request=request,
         name="ombalansering_fi.html",
         context={
             "request": request,
-            "columns": columns,
-            "rows": rows,
-            "q": q,
             "innehav": innehav,
-            "innehav_options": innehav_options,
-            "held_map": held_map,
-            "fi_cash_rows": fi_cash_rows,
-            "format_cell": format_cell,
+            "unknown_innehav": unknown,
+            "innehav_options": view["options"],
+            "over": view["over"],
+            "under": view["under"],
+            "missing": view["missing"],
         },
     )
 
@@ -3957,10 +4038,8 @@ def ombalansering_fi(request: Request, q: str = "", innehav: str = ""):
 def ombalansering_fi_innehav_export(innehav: str = ""):
     """Excel of the Innehav popup: depåer over +100% / under 50% of target,
     and depåer not holding it with FI-kassa > 3 poster."""
-    rows, held_map, fi_cash_rows = _ombalansering_fi_data()
-    matches = [r for r in rows if r["Innehav"] == innehav]
-    over = sorted((r for r in matches if r["vs target %"] > 100), key=lambda r: -r["vs target %"])
-    under = sorted((r for r in matches if r["vs target %"] < -50), key=lambda r: r["vs target %"])
+    view = _fi_innehav_view(innehav.strip())
+    over, under, missing = view["over"], view["under"], view["missing"]
     target_df = pd.DataFrame(
         [
             {
@@ -3974,10 +4053,6 @@ def ombalansering_fi_innehav_export(innehav: str = ""):
             for r in group
         ],
         columns=["Grupp", "Number", "Kund", "vs target", "vs target %"],
-    )
-    missing = sorted(
-        (r for r in fi_cash_rows if innehav not in held_map.get(r["Number"], [])),
-        key=lambda r: -r["Att köpa"],
     )
     cash_df = pd.DataFrame(
         [
@@ -4009,160 +4084,11 @@ def ombalansering_fi_innehav_export(innehav: str = ""):
     )
 
 
-@app.get("/ombalansering-fi/export")
-def ombalansering_fi_export():
-    mandat = _load_sheet("Mandat")
-    detaljerat = _load_sheet("Detaljerat")
-    taggar_df = _load_sheet("Taggar")
-    flags_df = _load_mandat_flags()
-    dyn_df = _load_mandat_dyn()
-
-    taggar_map = {}
-    currency_map = {}
-    if "Short Name" in taggar_df.columns:
-        for _, row in taggar_df.iterrows():
-            key = _normalize_key(row.get("Short Name", ""))
-            if not key:
-                continue
-            taggar_map[key] = row.to_dict()
-            kurs = pd.to_numeric(row.get("Kurs", None), errors="coerce")
-            if pd.notna(kurs):
-                currency_map[key] = float(kurs)
-
-    number_col = "Number" if "Number" in mandat.columns else "Nummer"
-    if not mandat.empty and number_col not in mandat.columns:
-        mandat[number_col] = ""
-
-    if not flags_df.empty and "number" in flags_df.columns:
-        flags_merge = flags_df.rename(columns={"number": number_col}).copy()
-        flags_merge[number_col] = flags_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(flags_merge, on=number_col, how="left", suffixes=("", "_flag"))
-        merged_col = "dynamisk_flag"
-        if merged_col in mandat.columns:
-            if "dynamisk" in mandat.columns:
-                mandat["dynamisk"] = mandat[merged_col].fillna(mandat["dynamisk"])
-            else:
-                mandat["dynamisk"] = mandat[merged_col].fillna(0)
-            mandat.drop(columns=[merged_col], inplace=True)
-
-    if not dyn_df.empty and "number" in dyn_df.columns:
-        dyn_merge = dyn_df.rename(columns={"number": number_col}).copy()
-        dyn_merge[number_col] = dyn_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(dyn_merge, on=number_col, how="left", suffixes=("", "_dyn"))
-        for dcol in ["dynCS", "dynCV", "dynEd", "dynAlt"]:
-            dcol_dyn = f"{dcol}_dyn"
-            if dcol_dyn in mandat.columns:
-                if dcol in mandat.columns:
-                    mandat[dcol] = mandat[dcol_dyn].fillna(mandat[dcol])
-                else:
-                    mandat[dcol] = mandat[dcol_dyn].fillna(0)
-                mandat.drop(columns=[dcol_dyn], inplace=True)
-
-    for col in ["dynamisk", "Alt", "CS", "CV", "Ed", "Övr", "dynAlt", "dynCS", "dynCV", "dynEd"]:
-        if col not in mandat.columns:
-            mandat[col] = 0
-
-    target_kapital_df = _load_mandat_target_kapital()
-    mandat[TARGET_KAPITAL_COLUMN] = 0.0
-    if not target_kapital_df.empty and "number" in target_kapital_df.columns and "malkapital" in target_kapital_df.columns:
-        target_kapital_map = dict(
-            zip(
-                target_kapital_df["number"].astype(str).str.strip(),
-                pd.to_numeric(target_kapital_df["malkapital"], errors="coerce").fillna(0.0),
-            )
-        )
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat[TARGET_KAPITAL_COLUMN] = mandat[number_col].map(target_kapital_map).fillna(0.0)
-
-    rows = []
-    metrics_for = _holdings_metrics(detaljerat, taggar_map, currency_map)
-    for _, mrow in mandat.iterrows():
-        number = str(mrow.get(number_col, "")).strip()
-        if not number:
-            continue
-
-        hm = metrics_for(number)
-        if hm is None:
-            continue
-
-        holdings_total = float(hm["holdings_total"] or 0.0)
-        if not holdings_total:
-            continue
-
-        t = hm["totals"]
-        alt_total = float(t["alternativa"] or 0.0)
-        cs_total = float(t["core sverige"] or 0.0)
-        cv_total = float(t["core världen"] or 0.0)
-        edge_total = float(t["edge"] or 0.0)
-        ovrigt_total = float(t["övrigt"] or 0.0)
-        portfolio_other_sum = (alt_total + cs_total + cv_total + edge_total + ovrigt_total) / holdings_total
-
-        use_dyn = _to_float(mrow.get("dynamisk", 0)) == 1
-        model_sum = sum(
-            v for v in [
-                _to_float(mrow.get("dynAlt" if use_dyn else "Alt", "")),
-                _to_float(mrow.get("dynCS" if use_dyn else "CS", "")),
-                _to_float(mrow.get("dynCV" if use_dyn else "CV", "")),
-                _to_float(mrow.get("dynEd" if use_dyn else "Ed", "")),
-                _to_float(mrow.get("Övr", "")),
-            ]
-            if v is not None
-        )
-        fixed_income_model = max(0, 1 - max(model_sum, portfolio_other_sum))
-
-        _fim = fixed_income_model or 0
-        _fi_divisor = 25 if _fim > 0.70 else 20 if _fim > 0.50 else 15 if _fim > 0.30 else 10
-        sizing_basis = _sizing_basis(holdings_total, mrow.get(TARGET_KAPITAL_COLUMN, 0))
-        fi_model_value = sizing_basis * _fim
-        position_fi = fi_model_value / _fi_divisor if fi_model_value else 0.0
-        fi_position_value = max(50000, round(position_fi / 50000) * 50000) if position_fi else 0.0
-
-        if not fi_position_value:
-            continue
-
-        fi_mask = hm["modul"] == "fixed income"
-        holding_values: dict[str, float] = {}
-        for holding, val in zip(hm["short_name"][fi_mask], hm["base"][fi_mask]):
-            if not holding:
-                continue
-            holding_values[holding] = holding_values.get(holding, 0.0) + float(val or 0.0)
-
-        for holding, actual_value in holding_values.items():
-            vs_target_raw = actual_value - fi_position_value
-            if abs(vs_target_raw) > 0.20 * fi_position_value:
-                vs_target = (1 if vs_target_raw >= 0 else -1) * max(50000, round(abs(vs_target_raw) / 50000) * 50000)
-                rows.append({
-                    "Number": number,
-                    "Kund": str(mrow.get("Kund", "")).strip(),
-                    "Köp/Sälj": "Köp" if vs_target < 0 else "Sälj",
-                    "Innehav": holding,
-                    "vs target": vs_target,
-                })
-
-    rows.sort(key=lambda r: int(r["Number"]) if str(r.get("Number", "")).isdigit() else float("inf"))
-    columns = ["Number", "Kund", "Köp/Sälj", "Innehav", "vs target"]
-    df = pd.DataFrame(rows, columns=columns)
-    df["Number"] = pd.to_numeric(df["Number"], errors="coerce").astype("Int64")
-    output = BytesIO()
-    df.to_excel(output, index=False, sheet_name="Ombalansering FI")
-    output.seek(0)
-    headers = {"Content-Disposition": "attachment; filename=ombalansering_fi.xlsx"}
-    return StreamingResponse(
-        output,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers=headers,
-    )
-
-
 @app.get("/uppbyggnader", response_class=HTMLResponse)
 def uppbyggnader(request: Request, advisor: str = ""):
     mandat = _load_sheet("Mandat")
     detaljerat = _load_sheet("Detaljerat")
     taggar_df = _load_sheet("Taggar")
-    flags_df = _load_mandat_flags()
-    dyn_df = _load_mandat_dyn()
 
     if mandat.empty:
         return templates.TemplateResponse(
@@ -4185,41 +4111,7 @@ def uppbyggnader(request: Request, advisor: str = ""):
     number_col = "Number" if "Number" in mandat.columns else "Nummer"
     kund_col = "Kund" if "Kund" in mandat.columns else ""
 
-    # Merge dynamic flags/weights the same way as other pages:
-    # if dynamisk=1 use dyn* columns, otherwise use static columns.
-    if not flags_df.empty and "number" in flags_df.columns:
-        flags_merge = flags_df.rename(columns={"number": number_col}).copy()
-        flags_merge[number_col] = flags_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(flags_merge, on=number_col, how="left", suffixes=("", "_flag"))
-        for target_col, flag_col in [
-            ("dynamisk", "dynamisk"),
-            ("coresv", "coresv"),
-            ("corevä", "coreva"),
-            ("edge", "edge"),
-            ("alts", "alts"),
-        ]:
-            merged_col = f"{flag_col}_flag"
-            if merged_col in mandat.columns:
-                if target_col in mandat.columns:
-                    mandat[target_col] = mandat[merged_col].fillna(mandat[target_col])
-                else:
-                    mandat[target_col] = mandat[merged_col].fillna(0)
-                mandat.drop(columns=[merged_col], inplace=True)
-
-    if not dyn_df.empty and "number" in dyn_df.columns:
-        dyn_merge = dyn_df.rename(columns={"number": number_col}).copy()
-        dyn_merge[number_col] = dyn_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(dyn_merge, on=number_col, how="left", suffixes=("", "_dyn"))
-        for dcol in ["dynCS", "dynCV", "dynEd", "dynAlt"]:
-            dcol_dyn = f"{dcol}_dyn"
-            if dcol_dyn in mandat.columns:
-                if dcol in mandat.columns:
-                    mandat[dcol] = mandat[dcol_dyn].fillna(mandat[dcol])
-                else:
-                    mandat[dcol] = mandat[dcol_dyn].fillna(0)
-                mandat.drop(columns=[dcol_dyn], inplace=True)
+    mandat = _with_effective_weights(mandat)
 
     taggar_map: dict[str, dict] = {}
     currency_map: dict[str, float] = {}
@@ -4241,9 +4133,6 @@ def uppbyggnader(request: Request, advisor: str = ""):
             .replace("", pd.NA).dropna().unique().tolist()
         )
 
-    for col in ["dynamisk", "CS", "CV", "Ed", "Alt", "FI", "dynCS", "dynCV", "dynEd", "dynAlt"]:
-        if col not in mandat.columns:
-            mandat[col] = 0
 
     rows = []
     metrics_for = _holdings_metrics(detaljerat, taggar_map, currency_map)
@@ -4271,13 +4160,12 @@ def uppbyggnader(request: Request, advisor: str = ""):
             fi_value = float(t["fixed income"] or 0.0)
             shares["FI"] = fi_value / holdings_total if holdings_total > 0 else 0.0
 
-        is_dynamic = (_to_float(mrow.get("dynamisk", 0)) or 0) == 1
         targets = {
-            "Alt": _to_float(mrow.get("dynAlt" if is_dynamic else "Alt", 0)) or 0.0,
-            "CS": _to_float(mrow.get("dynCS" if is_dynamic else "CS", 0)) or 0.0,
-            "CV": _to_float(mrow.get("dynCV" if is_dynamic else "CV", 0)) or 0.0,
-            "Ed": _to_float(mrow.get("dynEd" if is_dynamic else "Ed", 0)) or 0.0,
-            "FI": _to_float(mrow.get("FI", 0)) or 0.0,
+            "Alt": _to_float(mrow.get("eff_Alt", 0)) or 0.0,
+            "CS": _to_float(mrow.get("eff_CS", 0)) or 0.0,
+            "CV": _to_float(mrow.get("eff_CV", 0)) or 0.0,
+            "Ed": _to_float(mrow.get("eff_Ed", 0)) or 0.0,
+            "FI": _to_float(mrow.get("eff_FI", 0)) or 0.0,
         }
 
         is_matardepo = str(mrow.get("Mandat", "")).strip().lower() == "matardepå"
@@ -4388,8 +4276,6 @@ def ombalansering(request: Request, modul: str = "", q: str = "", innehav: str =
     mandat = _load_sheet("Mandat")
     detaljerat = _load_sheet("Detaljerat")
     taggar_df = _load_sheet("Taggar")
-    flags_df = _load_mandat_flags()
-    dyn_df = _load_mandat_dyn()
     taggar_map = {}
     currency_map = {}
     if "Short Name" in taggar_df.columns:
@@ -4410,54 +4296,8 @@ def ombalansering(request: Request, modul: str = "", q: str = "", innehav: str =
     }
     selected = modul_map.get(modul_key)
     rows = []
-    # Merge flags and dynamic overrides into mandat (shared setup for all modules)
-    if not flags_df.empty and "number" in flags_df.columns:
-        number_col = "Number" if "Number" in mandat.columns else "Nummer"
-        flags_merge = flags_df.rename(
-            columns={
-                "number": number_col,
-                "dynamisk": "dynamisk",
-                "coresv": "coresv",
-                "coreva": "corevä",
-                "edge": "edge",
-                "alts": "alts",
-            }
-        )
-        flags_merge[number_col] = flags_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(flags_merge, on=number_col, how="left", suffixes=("", "_flag"))
-        for flag_col, base_col in [
-            ("dynamisk_flag", "dynamisk"),
-            ("coresv_flag", "coresv"),
-            ("corevä_flag", "corevä"),
-            ("edge_flag", "edge"),
-            ("alts_flag", "alts"),
-        ]:
-            if flag_col in mandat.columns:
-                if base_col in mandat.columns:
-                    mandat[base_col] = mandat[flag_col].fillna(mandat[base_col])
-                else:
-                    mandat[base_col] = mandat[flag_col]
-                mandat.drop(columns=[flag_col], inplace=True)
-    if not dyn_df.empty and "number" in dyn_df.columns:
-        number_col = "Number" if "Number" in mandat.columns else "Nummer"
-        dyn_merge = dyn_df.rename(columns={"number": number_col})
-        dyn_merge[number_col] = dyn_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(dyn_merge, on=number_col, how="left", suffixes=("", "_dyn"))
-        for dcol in ["dynCS", "dynCV", "dynEd", "dynAlt"]:
-            dcol_dyn = f"{dcol}_dyn"
-            if dcol_dyn in mandat.columns:
-                if dcol in mandat.columns:
-                    mandat[dcol] = mandat[dcol_dyn].fillna(mandat[dcol])
-                else:
-                    mandat[dcol] = mandat[dcol_dyn].fillna(0)
-                mandat.drop(columns=[dcol_dyn], inplace=True)
-    for col_name in ["dynamisk", "dynCS", "dynCV", "dynEd", "dynAlt"]:
-        if col_name not in mandat.columns:
-            mandat[col_name] = 0
-
-    dyn_col_map = {"CS": "dynCS", "CV": "dynCV", "Ed": "dynEd", "Alt": "dynAlt"}
+    mandat = _with_effective_weights(mandat)
+    number_col = "Number" if "Number" in mandat.columns else "Nummer"
 
     # Pre-compute modul classification and totals once (shared across all modules)
     modul_series = None
@@ -4488,10 +4328,7 @@ def ombalansering(request: Request, modul: str = "", q: str = "", innehav: str =
     show_modul_col = not bool(selected)
 
     for mod_col, mod_label in modules_to_process:
-        eff_col = dyn_col_map.get(mod_col, mod_col)
-        mandat["__model_value"] = pd.to_numeric(mandat[mod_col], errors="coerce").fillna(0)
-        dyn_vals = pd.to_numeric(mandat[eff_col], errors="coerce").fillna(0)
-        mandat["__model_value"] = mandat["__model_value"].where(mandat["dynamisk"] != 1, dyn_vals)
+        mandat["__model_value"] = pd.to_numeric(mandat[EFFECTIVE_WEIGHT_COLUMNS[mod_col]], errors="coerce").fillna(0)
         subset = mandat[mandat["__model_value"].notna() & (mandat["__model_value"] > 0)]
 
         if "Short Name" not in detaljerat.columns or modul_series is None:
@@ -4632,8 +4469,6 @@ def ombalansering_export(modul: str = "", q: str = "", innehav: str = "", sida: 
     mandat = _load_sheet("Mandat")
     detaljerat = _load_sheet("Detaljerat")
     taggar_df = _load_sheet("Taggar")
-    flags_df = _load_mandat_flags()
-    dyn_df = _load_mandat_dyn()
     taggar_map = {}
     currency_map = {}
     if "Short Name" in taggar_df.columns:
@@ -4654,32 +4489,8 @@ def ombalansering_export(modul: str = "", q: str = "", innehav: str = "", sida: 
     }
     selected = modul_map.get(modul_key)
     rows = []
-    if not flags_df.empty and "number" in flags_df.columns:
-        number_col = "Number" if "Number" in mandat.columns else "Nummer"
-        flags_merge = flags_df.rename(columns={"number": number_col, "dynamisk": "dynamisk", "coresv": "coresv", "coreva": "corevä", "edge": "edge", "alts": "alts"})
-        flags_merge[number_col] = flags_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(flags_merge, on=number_col, how="left", suffixes=("", "_flag"))
-        for flag_col, base_col in [("dynamisk_flag", "dynamisk"), ("coresv_flag", "coresv"), ("corevä_flag", "corevä"), ("edge_flag", "edge"), ("alts_flag", "alts")]:
-            if flag_col in mandat.columns:
-                mandat[base_col] = mandat[flag_col].fillna(mandat[base_col]) if base_col in mandat.columns else mandat[flag_col]
-                mandat.drop(columns=[flag_col], inplace=True)
-    if not dyn_df.empty and "number" in dyn_df.columns:
-        number_col = "Number" if "Number" in mandat.columns else "Nummer"
-        dyn_merge = dyn_df.rename(columns={"number": number_col})
-        dyn_merge[number_col] = dyn_merge[number_col].astype(str).str.strip()
-        mandat[number_col] = mandat[number_col].astype(str).str.strip()
-        mandat = mandat.merge(dyn_merge, on=number_col, how="left", suffixes=("", "_dyn"))
-        for dcol in ["dynCS", "dynCV", "dynEd", "dynAlt"]:
-            dcol_dyn = f"{dcol}_dyn"
-            if dcol_dyn in mandat.columns:
-                mandat[dcol] = mandat[dcol_dyn].fillna(mandat[dcol]) if dcol in mandat.columns else mandat[dcol_dyn].fillna(0)
-                mandat.drop(columns=[dcol_dyn], inplace=True)
-    for col_name in ["dynamisk", "dynCS", "dynCV", "dynEd", "dynAlt"]:
-        if col_name not in mandat.columns:
-            mandat[col_name] = 0
-
-    dyn_col_map = {"CS": "dynCS", "CV": "dynCV", "Ed": "dynEd", "Alt": "dynAlt"}
+    mandat = _with_effective_weights(mandat)
+    number_col = "Number" if "Number" in mandat.columns else "Nummer"
     modul_series = None
     totals_by_number = {}
     kassa_by_number = {}
@@ -4711,10 +4522,7 @@ def ombalansering_export(modul: str = "", q: str = "", innehav: str = "", sida: 
     show_modul_col = not bool(selected)
 
     for mod_col, mod_label in modules_to_process:
-        eff_col = dyn_col_map.get(mod_col, mod_col)
-        mandat["__model_value"] = pd.to_numeric(mandat[mod_col], errors="coerce").fillna(0)
-        dyn_vals = pd.to_numeric(mandat[eff_col], errors="coerce").fillna(0)
-        mandat["__model_value"] = mandat["__model_value"].where(mandat["dynamisk"] != 1, dyn_vals)
+        mandat["__model_value"] = pd.to_numeric(mandat[EFFECTIVE_WEIGHT_COLUMNS[mod_col]], errors="coerce").fillna(0)
         subset = mandat[mandat["__model_value"].notna() & (mandat["__model_value"] > 0)]
         if "Short Name" not in detaljerat.columns or modul_series is None:
             continue
@@ -4823,8 +4631,6 @@ def modulforandring(request: Request, modul: str = "", q: str = ""):
     mandat = _load_sheet("Mandat")
     detaljerat = _load_sheet("Detaljerat")
     taggar_df = _load_sheet("Taggar")
-    flags_df = _load_mandat_flags()
-    dyn_df = _load_mandat_dyn()
     taggar_map = {}
     currency_map = {}
     if "Short Name" in taggar_df.columns:
@@ -4894,57 +4700,9 @@ def modulforandring(request: Request, modul: str = "", q: str = ""):
         columns = ["Number", "Kund", "Short Name", "Antal"]
     elif selected:
         col, label = selected
-        if not flags_df.empty and "number" in flags_df.columns:
-            number_col = "Number" if "Number" in mandat.columns else "Nummer"
-            flags_merge = flags_df.rename(
-                columns={
-                    "number": number_col,
-                    "dynamisk": "dynamisk",
-                    "coresv": "coresv",
-                    "coreva": "corevä",
-                    "edge": "edge",
-                    "alts": "alts",
-                }
-            )
-            flags_merge[number_col] = flags_merge[number_col].astype(str).str.strip()
-            mandat[number_col] = mandat[number_col].astype(str).str.strip()
-            mandat = mandat.merge(flags_merge, on=number_col, how="left", suffixes=("", "_flag"))
-            for flag_col, base_col in [
-                ("dynamisk_flag", "dynamisk"),
-                ("coresv_flag", "coresv"),
-                ("corevä_flag", "corevä"),
-                ("edge_flag", "edge"),
-                ("alts_flag", "alts"),
-            ]:
-                if flag_col in mandat.columns:
-                    if base_col in mandat.columns:
-                        mandat[base_col] = mandat[flag_col].fillna(mandat[base_col])
-                    else:
-                        mandat[base_col] = mandat[flag_col]
-                    mandat.drop(columns=[flag_col], inplace=True)
-        if not dyn_df.empty and "number" in dyn_df.columns:
-            number_col = "Number" if "Number" in mandat.columns else "Nummer"
-            dyn_merge = dyn_df.rename(columns={"number": number_col})
-            dyn_merge[number_col] = dyn_merge[number_col].astype(str).str.strip()
-            mandat[number_col] = mandat[number_col].astype(str).str.strip()
-            mandat = mandat.merge(dyn_merge, on=number_col, how="left", suffixes=("", "_dyn"))
-            for dcol in ["dynCS", "dynCV", "dynEd", "dynAlt"]:
-                dcol_dyn = f"{dcol}_dyn"
-                if dcol_dyn in mandat.columns:
-                    if dcol in mandat.columns:
-                        mandat[dcol] = mandat[dcol_dyn].fillna(mandat[dcol])
-                    else:
-                        mandat[dcol] = mandat[dcol_dyn].fillna(0)
-                    mandat.drop(columns=[dcol_dyn], inplace=True)
-        for col_name in ["dynamisk", "dynCS", "dynCV", "dynEd", "dynAlt"]:
-            if col_name not in mandat.columns:
-                mandat[col_name] = 0
-
-        dyn_col_map = {"CS": "dynCS", "CV": "dynCV", "Ed": "dynEd", "Alt": "dynAlt"}
-        eff_col = dyn_col_map.get(col, col)
-        mandat["__model_value"] = pd.to_numeric(mandat[col], errors="coerce").fillna(0)
-        dyn_vals = pd.to_numeric(mandat[eff_col], errors="coerce").fillna(0)
-        mandat["__model_value"] = mandat["__model_value"].where(mandat["dynamisk"] != 1, dyn_vals)
+        mandat = _with_effective_weights(mandat)
+        number_col = "Number" if "Number" in mandat.columns else "Nummer"
+        mandat["__model_value"] = pd.to_numeric(mandat[EFFECTIVE_WEIGHT_COLUMNS[col]], errors="coerce").fillna(0)
         subset = mandat[mandat["__model_value"].notna() & (mandat["__model_value"] > 0)]
 
         # model count for module (from Taggar)
@@ -5051,17 +4809,14 @@ def modulforandring(request: Request, modul: str = "", q: str = ""):
 
 
 @app.get("/mandat", response_class=HTMLResponse)
-def mandat_page(request: Request, q: str = "", sort_by: str = "", compliance: str = ""):
+def mandat_page(request: Request, q: str = "", sort_by: str = "", compliance: str = "", error: str = ""):
     number = q.strip()
     df = _load_sheet("Mandat")
     if not df.empty:
         df = _ensure_mandat_schema(df, persist=True)
     number_col = "Number" if "Number" in df.columns else "Nummer"
-    for col in FLAG_COLUMNS:
-        if col not in df.columns:
-            df[col] = 0
     for col in MANDAT_BOOL_COLUMNS:
-        if col not in df.columns:
+        if col not in df.columns and col not in FLAG_COLUMNS:
             df[col] = 0
     bool_cols = ["RG7>25", "20%", "Akt>75", "Akt>25", "Alt>50", "Rä != 0", "Alt!= 0", "Placeringsriktlinjer"]
     falsy_values = {"", "0", "false", "False", "FALSE", "nan", "NaN", None}
@@ -5079,72 +4834,7 @@ def mandat_page(request: Request, q: str = "", sort_by: str = "", compliance: st
                 except (TypeError, ValueError):
                     return 1
             df[col] = df[col].apply(_to_bool_int)
-    for col in ["dynCS", "dynCV", "dynEd", "dynAlt"]:
-        if col not in df.columns:
-            df[col] = 0
-    strategi_vals = {}
-    try:
-        strategi_df = _load_strategi()
-        if not strategi_df.empty:
-            strategi_row = strategi_df.iloc[0].where(pd.notna(strategi_df.iloc[0]), "")
-            strategi_vals = {
-                "coresv": _to_float(strategi_row.get("Core Sverige", 0)) or 0,
-                "corevä": _to_float(strategi_row.get("Core Världen", 0)) or 0,
-                "edge": _to_float(strategi_row.get("Edge", 0)) or 0,
-                "alts": _to_float(strategi_row.get("Alternativa", 0)) or 0,
-            }
-    except Exception:
-        strategi_vals = {}
-    flags_df = _load_mandat_flags()
-    if not flags_df.empty and number_col in df.columns and "number" in flags_df.columns:
-        flags_df = flags_df.rename(
-            columns={
-                "number": number_col,
-                "dynamisk": "dynamisk",
-                "coresv": "coresv",
-                "coreva": "corevä",
-                "edge": "edge",
-                "alts": "alts",
-            }
-        )
-        flags_df[number_col] = flags_df[number_col].astype(str).str.strip()
-        df[number_col] = df[number_col].astype(str).str.strip()
-        df = df.merge(flags_df, on=number_col, how="left", suffixes=("", "_flag"))
-        for col in FLAG_COLUMNS:
-            flag_col = f"{col}_flag"
-            if flag_col in df.columns:
-                df[col] = df[flag_col].fillna(df[col])
-                df.drop(columns=[flag_col], inplace=True)
-        for col in FLAG_COLUMNS:
-            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
-    dyn_df = _load_mandat_dyn()
-    if not dyn_df.empty and number_col in df.columns and "number" in dyn_df.columns:
-        dyn_df = dyn_df.rename(columns={"number": number_col})
-        dyn_df[number_col] = dyn_df[number_col].astype(str).str.strip()
-        df[number_col] = df[number_col].astype(str).str.strip()
-        df = df.merge(dyn_df, on=number_col, how="left", suffixes=("", "_dyn"))
-        for col in ["dynCS", "dynCV", "dynEd", "dynAlt"]:
-            dyn_col = f"{col}_dyn"
-            if dyn_col in df.columns:
-                df[col] = df[dyn_col].fillna(df[col])
-                df.drop(columns=[dyn_col], inplace=True)
-    if "dynamisk" in df.columns:
-        for col in ["FI", "CS", "CV", "Ed", "Alt", "Övr"]:
-            if col not in df.columns:
-                df[col] = 0
-        dyn_rows = []
-        if number_col in df.columns:
-            for _, row in df.iterrows():
-                number_val = str(row.get(number_col, "")).strip()
-                if not number_val:
-                    continue
-                weights = _compute_dyn_weights(row.to_dict(), strategi_vals)
-                df.loc[row.name, "dynCS"] = weights["dynCS"]
-                df.loc[row.name, "dynCV"] = weights["dynCV"]
-                df.loc[row.name, "dynEd"] = weights["dynEd"]
-                df.loc[row.name, "dynAlt"] = weights["dynAlt"]
-                dyn_rows.append({"number": number_val, **weights})
-        _save_mandat_dyn(dyn_rows)
+    df = _with_effective_weights(df)
     number_suggestions = []
     if number_col in df.columns:
         number_suggestions = (
@@ -5176,7 +4866,7 @@ def mandat_page(request: Request, q: str = "", sort_by: str = "", compliance: st
         "edge",
         "alts",
     ]
-    mid_after_fi_notering = ["FI", "CS", "CV", "Ed", "Alt", "Övr"]
+    mid_after_fi_notering = ["FI", FI_KR_COLUMN, "CS", "CV", "Ed", "Alt", "Övr"]
     move_right = [
         "Godkännande",
         "Placeringsriktlinjer",
@@ -5193,7 +4883,8 @@ def mandat_page(request: Request, q: str = "", sort_by: str = "", compliance: st
     remaining = [c for c in df.columns if c not in existing and c not in mid_after_fi_notering and c not in move_right]
     move_right_existing = [c for c in move_right if c in df.columns]
     columns = existing + mid_existing + remaining + move_right_existing
-    columns = [c for c in columns if c not in {"dynCS", "dynCV", "dynEd", "dynAlt"}]
+    hidden = {"dynCS", "dynCV", "dynEd", "dynAlt", "fi_kr_mode", *EFFECTIVE_WEIGHT_COLUMNS.values()}
+    columns = [c for c in columns if c not in hidden]
     if sort_by == "number" and number_col in df.columns:
         df = df.sort_values(by=number_col, key=lambda s: pd.to_numeric(s, errors="coerce"))
     elif sort_by == "fi" and "FI" in df.columns:
@@ -5226,6 +4917,7 @@ def mandat_page(request: Request, q: str = "", sort_by: str = "", compliance: st
             "compliance": bool(compliance),
             "compliance_rows": compliance_rows,
             "rg567_total": rg567_total,
+            "error": error,
         },
     )
 

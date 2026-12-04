@@ -36,6 +36,11 @@
             <a class="sidebar-button table-export" href="/mandat/export{% if q %}?q={{ q }}{% endif %}">Exportera Excel</a>
           </div>
         </div>
+        {% if error %}
+          <div class="mandat-error" role="alert" style="margin:8px 0 12px;padding:10px 14px;border:1px solid #d9534f;border-radius:8px;background:#fdecea;color:#8a1f1b;">
+            Sparades inte. {{ error }}
+          </div>
+        {% endif %}
         {% if rows and rows|length > 0 %}
           <form method="post" action="/mandat-save-row" class="mandat-form">
             <div class="table-actions">
@@ -46,7 +51,7 @@
                   <tr>
                     <th></th>
                     {% for col in columns %}
-                      <th class="{% if loop.index0 >= (columns|length - 4) %}narrow-col{% endif %}{% if col == 'FI' or col in ['dynamisk','coresv','corevä','edge','alts'] %} fi-col{% endif %}">
+                      <th class="{% if loop.index0 >= (columns|length - 4) %}narrow-col{% endif %}{% if col in ['FI','FI kr'] or col in ['dynamisk','coresv','corevä','edge','alts'] %} fi-col{% endif %}">
                         {% if col == "Number" %}
                           <a class="sort-arrow{% if sort_by == 'number' %} active{% endif %}" href="/mandat?sort_by=number{% if q %}&q={{ q }}{% endif %}">
                             {{ col }} <span>↓</span>
@@ -71,7 +76,7 @@
                     {% for col in columns %}
                       {% set editable = loop.index0 < 23 or loop.index0 >= (columns|length - 4) or col in ["dynamisk", "coresv", "corevä", "edge", "alts", "RG7>25", "20%", "Akt>75", "Akt>25", "Alt>50", "Rä != 0", "Alt!= 0", "Placeringsriktlinjer"] %}
                       {% set is_bool = col in ["dynamisk", "coresv", "corevä", "edge", "alts", "RG7>25", "20%", "Akt>75", "Akt>25", "Alt>50", "Rä != 0", "Alt!= 0", "Placeringsriktlinjer"] %}
-                      <td class="{% if loop.index0 >= (columns|length - 4) %}narrow-col{% endif %}{% if col == 'FI' or col in ['dynamisk','coresv','corevä','edge','alts'] %} fi-col{% endif %}">
+                      <td class="{% if loop.index0 >= (columns|length - 4) %}narrow-col{% endif %}{% if col in ['FI','FI kr'] or col in ['dynamisk','coresv','corevä','edge','alts'] %} fi-col{% endif %}">
                         {% if editable %}
                           <span class="new-placeholder">{{ col }}</span>
                           {% if is_bool %}
@@ -109,7 +114,7 @@
                         <button type="submit" class="taggar-save-row mandat-save-row" name="row_id" value="{{ row['_row_key'] }}" data-rowkey="{{ row['_row_key'] }}">Spara</button>
                       </td>
                       {% for col in columns %}
-                        <td class="{% if loop.index0 >= (columns|length - 4) %}narrow-col{% endif %}{% if col == 'FI' or col in ['dynamisk','coresv','corevä','edge','alts'] %} fi-col{% endif %}">
+                        <td class="{% if loop.index0 >= (columns|length - 4) %}narrow-col{% endif %}{% if col in ['FI','FI kr'] or col in ['dynamisk','coresv','corevä','edge','alts'] %} fi-col{% endif %}">
                           {% set editable = loop.index0 < 23 or loop.index0 >= (columns|length - 4) or col in ["dynamisk", "coresv", "corevä", "edge", "alts", "RG7>25", "20%", "Akt>75", "Akt>25", "Alt>50", "Rä != 0", "Alt!= 0", "Placeringsriktlinjer"] %}
                           {% set is_bool = col in ["dynamisk", "coresv", "corevä", "edge", "alts", "RG7>25", "20%", "Akt>75", "Akt>25", "Alt>50", "Rä != 0", "Alt!= 0", "Placeringsriktlinjer"] %}
                           {% if is_bool %}
@@ -158,7 +163,7 @@
                           <button type="submit" class="taggar-save-row mandat-save-row" name="row_id" value="{{ row['_row_key'] }}" data-rowkey="{{ row['_row_key'] }}">Spara</button>
                         </td>
                         {% for col in columns %}
-                          <td class="{% if loop.index0 >= (columns|length - 4) %}narrow-col{% endif %}{% if col == 'FI' or col in ['dynamisk','coresv','corevä','edge','alts'] %} fi-col{% endif %}">
+                          <td class="{% if loop.index0 >= (columns|length - 4) %}narrow-col{% endif %}{% if col in ['FI','FI kr'] or col in ['dynamisk','coresv','corevä','edge','alts'] %} fi-col{% endif %}">
                             {% set editable = loop.index0 < 23 or loop.index0 >= (columns|length - 4) or col in ["dynamisk", "coresv", "corevä", "edge", "alts", "RG7>25", "20%", "Akt>75", "Akt>25", "Alt>50", "Rä != 0", "Alt!= 0", "Placeringsriktlinjer"] %}
                             {% set is_bool = col in ["dynamisk", "coresv", "corevä", "edge", "alts", "RG7>25", "20%", "Akt>75", "Akt>25", "Alt>50", "Rä != 0", "Alt!= 0", "Placeringsriktlinjer"] %}
                             {% if is_bool %}
@@ -365,8 +370,32 @@
           });
         }
 
+        const fiKrInput = row.querySelector('input[name$="__FI kr"]');
+        const staticFor = { coresv: "CS", "corevä": "CV", edge: "Ed", alts: "Alt" };
+        const toNum = (v) => {
+          const n = parseFloat(String(v || "").replace(/\s/g, "").replace("%", "").replace(",", "."));
+          return isNaN(n) ? 0 : n;
+        };
+        const hasFloatingModule = () => {
+          if (!dynamisk || !dynamisk.checked) return false;
+          return Object.entries(staticFor).some(([flag, col]) => {
+            const box = row.querySelector(`input[name$="__${flag}"]`);
+            const cell = row.querySelector(`input[name$="__${col}"]`);
+            return box && box.checked && !(cell && toNum(cell.value) !== 0);
+          });
+        };
+        if (fiKrInput) {
+          fiKrInput.addEventListener("input", () => fiKrInput.setCustomValidity(""));
+        }
+
         if (saveBtn) {
-          saveBtn.addEventListener("click", () => {
+          saveBtn.addEventListener("click", (e) => {
+            if (fiKrInput && toNum(fiKrInput.value) > 0 && !hasFloatingModule()) {
+              e.preventDefault();
+              fiKrInput.setCustomValidity("FI kr kräver minst en dynamisk modul utan fast vikt.");
+              fiKrInput.reportValidity();
+              return;
+            }
             if (tableWrap) {
               sessionStorage.setItem("mandatScrollTop", String(tableWrap.scrollTop));
             }
