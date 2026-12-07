@@ -1,5 +1,6 @@
 ﻿from pathlib import Path
 import os
+import threading
 import logging
 import re
 
@@ -3993,11 +3994,37 @@ def _ombalansering_fi_data() -> tuple[list[dict], dict[str, list[str]], list[dic
     return rows, held_map, fi_cash_rows
 
 
+_FI_DATA_CACHE: dict = {"key": None, "value": None}
+_FI_DATA_LOCK = threading.Lock()
+
+
+def _db_state_key():
+    """Changes whenever portfolio.db is written; None when there is no DB."""
+    try:
+        st = DB_PATH.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _ombalansering_fi_cached() -> tuple[list[dict], dict[str, list[str]], list[dict], list[str]]:
+    """_ombalansering_fi_data plus the innehav options, recomputed only when
+    the database file changes (every input is read from it)."""
+    key = _db_state_key()
+    with _FI_DATA_LOCK:
+        if key is not None and _FI_DATA_CACHE["key"] == key:
+            return _FI_DATA_CACHE["value"]
+        rows, held_map, fi_cash_rows = _ombalansering_fi_data()
+        options = sorted({h for held in held_map.values() for h in held}, key=str.lower)
+        value = (rows, held_map, fi_cash_rows, options)
+        _FI_DATA_CACHE["key"], _FI_DATA_CACHE["value"] = key, value
+        return value
+
+
 def _fi_innehav_view(innehav: str) -> dict:
     """What Ombalansering FI shows for one holding: depåer over +100% / under
     -50% vs target in it, and depåer not holding it with FI-kassa > 3 poster."""
-    rows, held_map, fi_cash_rows = _ombalansering_fi_data()
-    options = sorted({h for held in held_map.values() for h in held}, key=str.lower)
+    rows, held_map, fi_cash_rows, options = _ombalansering_fi_cached()
     if not innehav:
         return {"options": options, "over": [], "under": [], "missing": []}
     matches = [r for r in rows if r["Innehav"] == innehav]
