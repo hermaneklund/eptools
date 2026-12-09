@@ -228,10 +228,6 @@
               </div>
               <div class="dash-card" id="historik">
                 <div class="dash-title">Historik</div>
-                <form method="post" action="/edge-data-backfill" enctype="multipart/form-data" class="action-add-form" style="margin-bottom:8px;">
-                  <input type="file" name="backfill_file" accept=".xlsx,.xlsm,.xls,.csv" required />
-                  <button type="submit">Backfilla NOMXSCSEPI</button>
-                </form>
                 {% if data_rows and data_rows|length > 0 %}
                   <div class="table-wrap">
                     <table>
