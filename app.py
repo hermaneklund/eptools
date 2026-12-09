@@ -134,7 +134,8 @@ def _ensure_edgedata_schema() -> None:
         logging.getLogger("uvicorn.error").exception("[edgedata] failed to ensure NOMXSCSEPI column")
 
 
-COREV_SECONDARY_INDEX = "BRK-A SEK"
+COREV_SECONDARY_INDEX = "Berkshire SEK"
+_COREV_SECONDARY_INDEX_OLD = "BRK-A SEK"  # earlier name, renamed in place
 
 
 def _ensure_corevdata_schema() -> None:
@@ -148,7 +149,12 @@ def _ensure_corevdata_schema() -> None:
                 return
             cols = {row[1] for row in conn.execute('PRAGMA table_info("corevdata")').fetchall()}
             if COREV_SECONDARY_INDEX not in cols:
-                conn.execute(f'ALTER TABLE corevdata ADD COLUMN "{COREV_SECONDARY_INDEX}" REAL')
+                if _COREV_SECONDARY_INDEX_OLD in cols:
+                    conn.execute(
+                        f'ALTER TABLE corevdata RENAME COLUMN "{_COREV_SECONDARY_INDEX_OLD}" TO "{COREV_SECONDARY_INDEX}"'
+                    )
+                else:
+                    conn.execute(f'ALTER TABLE corevdata ADD COLUMN "{COREV_SECONDARY_INDEX}" REAL')
                 conn.commit()
     except Exception:
         logging.getLogger("uvicorn.error").exception("[corevdata] failed to ensure %s column", COREV_SECONDARY_INDEX)
@@ -1774,7 +1780,7 @@ async def corev_data_backfill(
     df.columns = [str(c).strip() for c in df.columns]
     date_col = next((c for c in df.columns if c.lower() in ("date", "datum")), None)
     value_col = next(
-        (c for c in df.columns if c.lower() in ("value", "värde", "close", "kurs", COREV_SECONDARY_INDEX.lower())),
+        (c for c in df.columns if c.lower() in ("value", "värde", "close", "kurs", COREV_SECONDARY_INDEX.lower(), _COREV_SECONDARY_INDEX_OLD.lower())),
         None,
     )
     if date_col is None or value_col is None:
@@ -5022,6 +5028,7 @@ def mandat_page(request: Request, q: str = "", sort_by: str = "", compliance: st
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def model_dashboard(request: Request):
+    _ensure_corevdata_schema()
     model_specs = [
         {
             "title": "Core Sverige",
@@ -5037,7 +5044,7 @@ def model_dashboard(request: Request):
             "actions_tables": ["corevactions", "CoreVActions"],
             "data_tables": ["corevdata", "CoreVData"],
             "model_col": "CoreVärlden",
-            "index_cols": ["MSCI World SEK"],
+            "index_cols": ["MSCI World SEK", COREV_SECONDARY_INDEX],
         },
         {
             "title": "Edge",
@@ -5178,6 +5185,7 @@ def strategisk_allokering(request: Request):
 
 @app.get("/dashboard/export")
 def dashboard_export():
+    _ensure_corevdata_schema()
     model_specs = [
         {
             "title": "Core Sverige",
@@ -5191,7 +5199,7 @@ def dashboard_export():
             "actions_tables": ["corevactions", "CoreVActions"],
             "data_tables": ["corevdata", "CoreVData"],
             "model_col": "CoreVärlden",
-            "index_cols": ["MSCI World SEK"],
+            "index_cols": ["MSCI World SEK", COREV_SECONDARY_INDEX],
         },
         {
             "title": "Edge",
