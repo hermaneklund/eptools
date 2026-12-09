@@ -134,6 +134,26 @@ def _ensure_edgedata_schema() -> None:
         logging.getLogger("uvicorn.error").exception("[edgedata] failed to ensure NOMXSCSEPI column")
 
 
+COREV_SECONDARY_INDEX = "BRK-A SEK"
+
+
+def _ensure_corevdata_schema() -> None:
+    """Self-heal the corevdata table: add the Berkshire Hathaway A column
+    (secondary index) if an older DB doesn't have it yet."""
+    if not DB_PATH.exists():
+        return
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            if not _table_exists(conn, "corevdata"):
+                return
+            cols = {row[1] for row in conn.execute('PRAGMA table_info("corevdata")').fetchall()}
+            if COREV_SECONDARY_INDEX not in cols:
+                conn.execute(f'ALTER TABLE corevdata ADD COLUMN "{COREV_SECONDARY_INDEX}" REAL')
+                conn.commit()
+    except Exception:
+        logging.getLogger("uvicorn.error").exception("[corevdata] failed to ensure %s column", COREV_SECONDARY_INDEX)
+
+
 def _load_sheet_from_db(sheet_name: str) -> pd.DataFrame:
     if not DB_PATH.exists():
         return pd.DataFrame()
@@ -1699,22 +1719,86 @@ async def edge_data_backfill(
 async def corev_data_add(request: Request):
     form = await request.form()
     total_value = _to_float(form.get("total_value")) or 0
+    _write_corev_today(total_value)
+    referer = request.headers.get("referer") or "/core-varlden"
+    return RedirectResponse(url=referer, status_code=303)
+
+
+def _write_corev_today(total_value: float) -> None:
+    """Upsert today's corevdata row: Core Världen value plus MSCI World and
+    Berkshire Hathaway A, both converted to SEK."""
+    _ensure_corevdata_schema()
     today = datetime.now().strftime("%Y-%m-%d")
-    msci_usd = _fetch_yf_last("^990100-USD-STRD")
     usdsek = _fetch_yf_last_any(["USDSEK=X", "SEK=X"])
+    msci_usd = _fetch_yf_last("^990100-USD-STRD")
+    brka_usd = _fetch_yf_last("BRK-A")
     msci_sek = (msci_usd * usdsek) if msci_usd is not None and usdsek is not None else None
+    brka_sek = (brka_usd * usdsek) if brka_usd is not None and usdsek is not None else None
     with sqlite3.connect(DB_PATH) as conn:
         cur = conn.execute(
-            'UPDATE corevdata SET "CoreVärlden" = ?, "MSCI World SEK" = ? WHERE DATE("Datum") = ?',
-            (total_value, msci_sek, today),
+            f'UPDATE corevdata SET "CoreVärlden" = ?, "MSCI World SEK" = ?, "{COREV_SECONDARY_INDEX}" = ? WHERE DATE("Datum") = ?',
+            (total_value, msci_sek, brka_sek, today),
         )
         if cur.rowcount == 0:
             conn.execute(
-                'INSERT INTO corevdata ("Datum", "CoreVärlden", "MSCI World SEK") VALUES (?, ?, ?)',
-                (today, total_value, msci_sek),
+                f'INSERT INTO corevdata ("Datum", "CoreVärlden", "MSCI World SEK", "{COREV_SECONDARY_INDEX}") VALUES (?, ?, ?, ?)',
+                (today, total_value, msci_sek, brka_sek),
             )
         conn.commit()
+
+
+@app.post("/corev-data-backfill")
+async def corev_data_backfill(
+    request: Request,
+    backfill_file: UploadFile = File(default=None),
+):
+    """Backfill historical Berkshire Hathaway A (SEK) values from a two-column
+    Date/Value file. Only updates corevdata rows that already exist (matched
+    by date); it never inserts new rows."""
     referer = request.headers.get("referer") or "/core-varlden"
+    _ensure_corevdata_schema()
+    if backfill_file is None or not backfill_file.filename:
+        return RedirectResponse(url=referer, status_code=303)
+    content = await backfill_file.read()
+    if not content:
+        return RedirectResponse(url=referer, status_code=303)
+
+    try:
+        if backfill_file.filename.lower().endswith(".csv"):
+            df = pd.read_csv(BytesIO(content))
+        else:
+            df = pd.read_excel(BytesIO(content), engine="openpyxl")
+    except Exception:
+        return RedirectResponse(url=referer, status_code=303)
+
+    df.columns = [str(c).strip() for c in df.columns]
+    date_col = next((c for c in df.columns if c.lower() in ("date", "datum")), None)
+    value_col = next(
+        (c for c in df.columns if c.lower() in ("value", "värde", "close", "kurs", COREV_SECONDARY_INDEX.lower())),
+        None,
+    )
+    if date_col is None or value_col is None:
+        if len(df.columns) >= 2:
+            date_col, value_col = df.columns[0], df.columns[1]
+        else:
+            return RedirectResponse(url=referer, status_code=303)
+
+    dates = _parse_date_series(df[date_col])
+    values = pd.to_numeric(df[value_col], errors="coerce")
+
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            for dt, val in zip(dates, values):
+                if pd.isna(dt) or pd.isna(val):
+                    continue
+                conn.execute(
+                    f'UPDATE corevdata SET "{COREV_SECONDARY_INDEX}" = ? WHERE DATE("Datum") = ?',
+                    (float(val), dt.strftime("%Y-%m-%d")),
+                )
+            conn.commit()
+    except Exception:
+        logging.getLogger("uvicorn.error").exception("[corev-data-backfill] update failed")
+
     return RedirectResponse(url=referer, status_code=303)
 
 
@@ -1779,20 +1863,7 @@ def _update_all_models_for_today() -> None:
 
     # Core Världen
     corev_total = _model_total_from_actions("corevactions")
-    msci_usd = _fetch_yf_last("^990100-USD-STRD")
-    usdsek = _fetch_yf_last_any(["USDSEK=X", "SEK=X"])
-    msci_sek = (msci_usd * usdsek) if msci_usd is not None and usdsek is not None else None
-    with sqlite3.connect(DB_PATH) as conn:
-        cur = conn.execute(
-            'UPDATE corevdata SET "CoreVärlden" = ?, "MSCI World SEK" = ? WHERE DATE("Datum") = ?',
-            (corev_total, msci_sek, today),
-        )
-        if cur.rowcount == 0:
-            conn.execute(
-                'INSERT INTO corevdata ("Datum", "CoreVärlden", "MSCI World SEK") VALUES (?, ?, ?)',
-                (today, corev_total, msci_sek),
-            )
-        conn.commit()
+    _write_corev_today(corev_total)
 
     # Alternativa
     alt_total = _model_total_from_actions("altactions")
@@ -6139,46 +6210,6 @@ async def model_actions_delete(request: Request):
     return RedirectResponse(request.headers.get("referer", f"/{model}"), status_code=303)
 
 
-@app.post("/core-varlden/import-transactions")
-async def core_varlden_import_transactions(
-    request: Request,
-    excel_file: UploadFile = File(default=None),
-):
-    if excel_file is None:
-        return RedirectResponse(url="/core-varlden", status_code=303)
-    content = await excel_file.read()
-    if not content:
-        return RedirectResponse(url="/core-varlden", status_code=303)
-
-    excel_buffer = BytesIO(content)
-    try:
-        workbook = pd.ExcelFile(excel_buffer, engine="openpyxl")
-    except Exception:
-        return RedirectResponse(url="/core-varlden", status_code=303)
-
-    sheet_lookup = {str(name).strip().lower(): name for name in workbook.sheet_names}
-    sheet_name = sheet_lookup.get("transactions")
-    if not sheet_name:
-        return RedirectResponse(url="/core-varlden", status_code=303)
-
-    try:
-        df = pd.read_excel(BytesIO(content), sheet_name=sheet_name, engine="openpyxl")
-    except Exception:
-        return RedirectResponse(url="/core-varlden", status_code=303)
-
-    # Import exactly what is in the file, only normalizing column labels.
-    df.columns = [str(c).strip() for c in df.columns]
-    # Use import row order as canonical sequence for subsequent Nettokassa recalculations.
-    if "row_id" in df.columns:
-        df = df.drop(columns=["row_id"])
-    df.insert(0, "row_id", range(1, len(df) + 1))
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
-        df.to_sql("corevactions", conn, if_exists="replace", index=False)
-
-    return RedirectResponse(url="/core-varlden", status_code=303)
-
-
 @app.get("/alternativa", response_class=HTMLResponse)
 def alternativa(request: Request):
     alt_data = _load_sheet_from_db("altdata")
@@ -6454,6 +6485,7 @@ def alternativa(request: Request):
 
 @app.get("/core-varlden", response_class=HTMLResponse)
 def core_varlden(request: Request):
+    _ensure_corevdata_schema()
     corev_data = _load_sheet_from_db("corevdata")
     if corev_data.empty:
         corev_data = _load_sheet_from_db("CoreVData")
@@ -6469,7 +6501,7 @@ def core_varlden(request: Request):
         perf_df = perf_df.dropna(subset=["Datum"])
         perf_df["Year"] = perf_df["Datum"].dt.year
         perf_df = perf_df.sort_values(by="Datum")
-        for label in ["CoreVärlden", "MSCI World SEK"]:
+        for label in ["CoreVärlden", "MSCI World SEK", COREV_SECONDARY_INDEX]:
             if label not in perf_df.columns:
                 continue
             row = {"Name": label}
@@ -6504,7 +6536,7 @@ def core_varlden(request: Request):
             performance_rows.append(row)
         for _, row in perf_df.iterrows():
             point = {"date": row["Datum"].strftime("%Y-%m-%d")}
-            for label in ["CoreVärlden", "MSCI World SEK"]:
+            for label in ["CoreVärlden", "MSCI World SEK", COREV_SECONDARY_INDEX]:
                 if label in perf_df.columns:
                     point[label] = _to_float(row.get(label))
             chart_points.append(point)

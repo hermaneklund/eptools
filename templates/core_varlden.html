@@ -16,7 +16,7 @@
       <section class="sheet core-sv-layout">
         <div class="core-sv-main">
           <div class="model-header-row">
-            <button type="button" class="loggbok-open" title="Loggbok" aria-label="Öppna loggbok"><i class="ti ti-notebook" aria-hidden="true"></i>{% if loggbok_rows %}<span class="lb-badge">{{ loggbok_rows|length }}</span>{% endif %}</button>
+            <button type="button" class="loggbok-open" title="Loggbok" aria-label="Öppna loggbok"><i class="ti ti-notebook" aria-hidden="true"></i></button>
             <div class="model-header-stack">
               <h2 class="model-header">Core Världen</h2>
               <div class="model-subtitle">Modellportfölj</div>
@@ -151,11 +151,10 @@
           <div class="policy-panel-body">
             <div class="core-sv-grid">
               <div class="dash-card">
-                <div class="dash-title">Actions</div>
-                <form method="post" action="/core-varlden/import-transactions" enctype="multipart/form-data" class="action-add-form" style="margin-bottom:8px;">
-                  <input type="file" name="excel_file" accept=".xlsx,.xlsm,.xls" required />
-                  <button type="submit">Importera transactions</button>
-                </form>
+                <div class="dash-title-row">
+                  <div class="dash-title">Actions</div>
+                  <button type="button" class="historik-jump" onclick="window.scrollTo({ top: document.getElementById('historik').getBoundingClientRect().top + window.scrollY - 16, behavior: 'smooth' })">Historik <i class="ti ti-arrow-down" aria-hidden="true"></i></button>
+                </div>
                 <form method="post" action="/model-actions-add" class="action-add-form">
                   <input type="hidden" name="model" value="core-varlden" />
                   <input type="date" name="Datum" required />
@@ -212,8 +211,12 @@
                   <p class="empty" style="margin-top:8px;">Inga data.</p>
                 {% endif %}
               </div>
-              <div class="dash-card">
+              <div class="dash-card" id="historik">
                 <div class="dash-title">Historik</div>
+                <form method="post" action="/corev-data-backfill" enctype="multipart/form-data" class="action-add-form" style="margin-bottom:8px;">
+                  <input type="file" name="backfill_file" accept=".xlsx,.xlsm,.xls,.csv" required />
+                  <button type="submit">Backfilla BRK-A SEK</button>
+                </form>
                 {% if data_rows and data_rows|length > 0 %}
                   <div class="table-wrap">
                     <table>
@@ -368,8 +371,9 @@
         const colors = {
           "CoreVärlden": "#005F02",
           "MSCI World SEK": "#C0B87A",
+          "BRK-A SEK": "#8A3F2C",
         };
-        const seriesNames = ["CoreVärlden", "MSCI World SEK"].filter((n) =>
+        const seriesNames = ["CoreVärlden", "MSCI World SEK", "BRK-A SEK"].filter((n) =>
           points.some((p) => p[n] !== null && p[n] !== undefined)
         );
         const toDate = (s) => new Date(`${s}T00:00:00`);

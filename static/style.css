@@ -201,7 +201,7 @@ body {
 
 .core-sv-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 16px;
   margin-top: 16px;
 }
@@ -285,6 +285,21 @@ body {
   gap: 10px;
   flex-wrap: wrap;
 }
+
+.historik-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-strong, rgba(40, 80, 60, 0.4));
+  background: #fff;
+  color: var(--ink, #1e2a24);
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.historik-jump:hover { background: var(--accent-soft, #eef3ef); }
 
 .action-import-form {
   display: inline-flex;

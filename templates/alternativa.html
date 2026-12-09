@@ -15,7 +15,7 @@
 
       <section class="sheet">
           <div class="model-header-row">
-            <button type="button" class="loggbok-open" title="Loggbok" aria-label="Öppna loggbok"><i class="ti ti-notebook" aria-hidden="true"></i>{% if loggbok_rows %}<span class="lb-badge">{{ loggbok_rows|length }}</span>{% endif %}</button>
+            <button type="button" class="loggbok-open" title="Loggbok" aria-label="Öppna loggbok"><i class="ti ti-notebook" aria-hidden="true"></i></button>
             <div class="model-header-stack">
               <h2 class="model-header">Alternativa</h2>
               <div class="model-subtitle">Modellportfölj</div>
@@ -154,7 +154,10 @@
           <div class="policy-panel-body">
             <div class="core-sv-grid">
               <div class="dash-card">
-                <div class="dash-title">Actions</div>
+                <div class="dash-title-row">
+                  <div class="dash-title">Actions</div>
+                  <button type="button" class="historik-jump" onclick="window.scrollTo({ top: document.getElementById('historik').getBoundingClientRect().top + window.scrollY - 16, behavior: 'smooth' })">Historik <i class="ti ti-arrow-down" aria-hidden="true"></i></button>
+                </div>
                 <form method="post" action="/model-actions-add" class="action-add-form">
                   <input type="hidden" name="model" value="alternativa" />
                   <input type="date" name="Datum" required />
@@ -211,7 +214,7 @@
                   <p class="empty" style="margin-top:8px;">Inga data.</p>
                 {% endif %}
               </div>
-              <div class="dash-card">
+              <div class="dash-card" id="historik">
                 <div class="dash-title">Historik</div>
                 {% if data_rows and data_rows|length > 0 %}
                   <div class="table-wrap">
