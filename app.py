@@ -5006,6 +5006,7 @@ def model_dashboard(request: Request):
 
     model_ytd_by_title = {row["Model"]: row.get("ModelYTD") for row in ytd_rows}
     index1_ytd_by_title = {row["Model"]: row.get("Index1YTD") for row in ytd_rows}
+    index2_ytd_by_title = {row["Model"]: row.get("Index2YTD") for row in ytd_rows}
     ytd_rows.append(
         {
             "Model": "Modellportfölj",
@@ -5014,7 +5015,7 @@ def model_dashboard(request: Request):
             "Index1Name": "",
             "Index1YTD": _compute_modellportfolj_ytd(index1_ytd_by_title),
             "Index2Name": "",
-            "Index2YTD": None,
+            "Index2YTD": _compute_modellportfolj_ytd(index2_ytd_by_title),
         }
     )
 
@@ -5111,6 +5112,7 @@ def dashboard_export():
     fi_ytd = _load_fixed_income_ytd()
     model_ytd_by_title = {"Fixed Income": fi_ytd.get("ModelYTD")}
     index1_ytd_by_title = {"Fixed Income": fi_ytd.get("Index1YTD")}
+    index2_ytd_by_title = {"Fixed Income": fi_ytd.get("Index2YTD")}
     ytd_export = [
         {
             "Modell": "Fixed Income",
@@ -5134,6 +5136,7 @@ def dashboard_export():
         model_ytd = _compute_series_ytd(data_df, spec["model_col"])
         model_ytd_by_title[spec["title"]] = model_ytd
         index1_ytd_by_title[spec["title"]] = index1_ytd
+        index2_ytd_by_title[spec["title"]] = index2_ytd
         ytd_export.append({
             "Modell": spec["title"],
             "E&P Förvaltning YTD": model_ytd,
@@ -5154,6 +5157,7 @@ def dashboard_export():
             "Modell": "Modellportfölj",
             "E&P Förvaltning YTD": _compute_modellportfolj_ytd(model_ytd_by_title),
             "Modellindex YTD": _compute_modellportfolj_ytd(index1_ytd_by_title),
+            "Sekundärt modellindex YTD": _compute_modellportfolj_ytd(index2_ytd_by_title),
         }
     )
 
