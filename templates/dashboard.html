@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css" />
-    <link rel="stylesheet" href="/static/style.css?v=36" />
+    <link rel="stylesheet" href="/static/style.css?v=37" />
     <link rel="icon" href="/static/epicon.png" type="image/png" />
   </head>
   <body>
@@ -115,6 +115,14 @@
       <section class="sheet">
         <div class="dash-card">
 <div class="model-dashboard-grid">
+            {% set maxrows = namespace(n=0) %}
+            {% for table in model_tables %}
+              {% set cnt = namespace(n=0) %}
+              {% for row in table.rows %}
+                {% if (row.DisplayHolding or row.Holding or '')|trim|lower != 'kassa' %}{% set cnt.n = cnt.n + 1 %}{% endif %}
+              {% endfor %}
+              {% if cnt.n > maxrows.n %}{% set maxrows.n = cnt.n %}{% endif %}
+            {% endfor %}
             {% for table in model_tables %}
               <a href="{{ table.path }}" class="dashboard-table-link">
               <div class="table-wrap">
@@ -132,18 +140,32 @@
                   <tbody>
                     {% set wmax = namespace(v=0) %}
                     {% for row in table.rows %}
-                      {% if row.Vikt is not none and row.Vikt > wmax.v %}{% set wmax.v = row.Vikt %}{% endif %}
+                      {% if (row.DisplayHolding or row.Holding or '')|trim|lower != 'kassa' and row.Vikt is not none and row.Vikt > wmax.v %}{% set wmax.v = row.Vikt %}{% endif %}
                     {% endfor %}
-                    {% for row in table.rows %}
-                      <tr>
-                        <td>{{ row.DisplayHolding or row.Holding }}</td>
-                        <td class="dashboard-weight-cell" title="{{ format_percent_1(row.Vikt) }}">
-                          {% if row.Vikt is not none and row.Vikt > 0 and wmax.v > 0 %}
-                            <span class="dashboard-weight-bar{% if (row.DisplayHolding or row.Holding or '')|trim|lower == 'kassa' %} dashboard-weight-bar-cash{% endif %}" style="width: {{ '%.1f' % (row.Vikt / wmax.v * 100) }}%"></span>
-                          {% endif %}
-                        </td>
-                        <td>{{ format_percent_1(row.Utv) }}</td>
-                      </tr>
+                    {% set ns = namespace(n=0) %}
+                    {% for pass in ['holdings', 'cash'] %}
+                      {% if pass == 'cash' %}
+                        {% for _ in range(maxrows.n - ns.n) %}
+                          <tr class="dashboard-filler-row"><td>&nbsp;</td><td></td><td></td></tr>
+                        {% endfor %}
+                      {% endif %}
+                      {% for row in table.rows %}
+                        {% set is_cash = (row.DisplayHolding or row.Holding or '')|trim|lower == 'kassa' %}
+                        {% if is_cash == (pass == 'cash') %}
+                          {% if not is_cash %}{% set ns.n = ns.n + 1 %}{% endif %}
+                          <tr>
+                            <td>{{ row.DisplayHolding or row.Holding }}</td>
+                            <td class="dashboard-weight-cell" title="{{ format_percent_1(row.Vikt) }}">
+                              {% if is_cash %}
+                                {{ format_percent_1(row.Vikt) }}
+                              {% elif row.Vikt is not none and row.Vikt > 0 and wmax.v > 0 %}
+                                <span class="dashboard-weight-bar" style="width: {{ '%.1f' % (row.Vikt / wmax.v * 100) }}%"></span>
+                              {% endif %}
+                            </td>
+                            <td>{% if not is_cash %}{{ format_percent_1(row.Utv) }}{% endif %}</td>
+                          </tr>
+                        {% endif %}
+                      {% endfor %}
                     {% endfor %}
                   </tbody>
                 </table>

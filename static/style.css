@@ -2382,11 +2382,6 @@ body {
   background: var(--accent);
   opacity: 0.75;
 }
-
-.dashboard-weight-bar-cash {
-  background: #9ca3af;
-}
-
 .dashboard-perf-table .perf-label-col {
   width: 34%;
   white-space: nowrap;
@@ -2509,6 +2504,9 @@ body {
 @media (max-width: 980px) {
   .model-dashboard-grid {
     grid-template-columns: 1fr;
+  }
+  .dashboard-filler-row {
+    display: none;
   }
   .dashboard-under-modules {
     flex-direction: column;
