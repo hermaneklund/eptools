@@ -2766,6 +2766,19 @@ def format_percent_1(value) -> str:
     return f"{_format_number(num * 100, 1)}%"
 
 
+def format_percent_2sig(value) -> str:
+    """One decimal below 10%, whole percent from 10% up (e.g. 4,7% / 27%)."""
+    if value is None or value == "":
+        return ""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return ""
+    pct = num * 100
+    decimals = 1 if abs(round(pct, 1)) < 10 else 0
+    return f"{_format_number(pct, decimals)}%"
+
+
 def format_number_1(value) -> str:
     """Like format_percent_1 but without the trailing % — for editable
     number inputs, so the Swedish comma decimal separator is used there too."""
@@ -5051,6 +5064,7 @@ def model_dashboard(request: Request):
             "format_cell": format_cell,
             "format_percent_1": format_percent_1,
             "format_number_1": format_number_1,
+            "format_percent_2sig": format_percent_2sig,
         },
     )
 

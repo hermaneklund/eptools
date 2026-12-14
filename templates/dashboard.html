@@ -162,7 +162,7 @@
                                 <span class="dashboard-weight-bar" style="width: {{ '%.1f' % (row.Vikt / wmax.v * 100) }}%"></span>
                               {% endif %}
                             </td>
-                            <td>{% if not is_cash %}{{ format_percent_1(row.Utv) }}{% endif %}</td>
+                            <td>{% if not is_cash %}{{ format_percent_2sig(row.Utv) }}{% endif %}</td>
                           </tr>
                         {% endif %}
                       {% endfor %}
