@@ -2351,20 +2351,40 @@ body {
 
 .dashboard-holdings-table th:first-child,
 .dashboard-holdings-table td:first-child {
-  width: 54%;
+  width: 52%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .dashboard-holdings-table th:nth-child(2),
-.dashboard-holdings-table td:nth-child(2),
+.dashboard-holdings-table td:nth-child(2) {
+  width: 30%;
+  white-space: nowrap;
+}
+
 .dashboard-holdings-table th:nth-child(3),
 .dashboard-holdings-table td:nth-child(3) {
-  width: 23%;
-  min-width: 56px;
-  text-align: center;
+  width: 18%;
+  text-align: right;
   white-space: nowrap;
+}
+
+.dashboard-weight-cell {
+  vertical-align: middle;
+}
+
+.dashboard-weight-bar {
+  display: block;
+  height: 8px;
+  min-width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.75;
+}
+
+.dashboard-weight-bar-cash {
+  background: #9ca3af;
 }
 
 .dashboard-perf-table .perf-label-col {

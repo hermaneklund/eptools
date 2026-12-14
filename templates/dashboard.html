@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css" />
-    <link rel="stylesheet" href="/static/style.css?v=34" />
+    <link rel="stylesheet" href="/static/style.css?v=36" />
     <link rel="icon" href="/static/epicon.png" type="image/png" />
   </head>
   <body>
@@ -130,12 +130,19 @@
                     </tr>
                   </thead>
                   <tbody>
+                    {% set wmax = namespace(v=0) %}
+                    {% for row in table.rows %}
+                      {% if row.Vikt is not none and row.Vikt > wmax.v %}{% set wmax.v = row.Vikt %}{% endif %}
+                    {% endfor %}
                     {% for row in table.rows %}
                       <tr>
                         <td>{{ row.DisplayHolding or row.Holding }}</td>
-                        <td>{{ format_percent_1(row.Vikt) }}</td>
-                        {% set utv_cls = "dashboard-num-pos" if row.Utv is not none and row.Utv > 0.30 else ("dashboard-num-neg" if row.Utv is not none and row.Utv < -0.20 else "") %}
-                        <td class="{{ utv_cls }}">{{ format_percent_1(row.Utv) }}</td>
+                        <td class="dashboard-weight-cell" title="{{ format_percent_1(row.Vikt) }}">
+                          {% if row.Vikt is not none and row.Vikt > 0 and wmax.v > 0 %}
+                            <span class="dashboard-weight-bar{% if (row.DisplayHolding or row.Holding or '')|trim|lower == 'kassa' %} dashboard-weight-bar-cash{% endif %}" style="width: {{ '%.1f' % (row.Vikt / wmax.v * 100) }}%"></span>
+                          {% endif %}
+                        </td>
+                        <td>{{ format_percent_1(row.Utv) }}</td>
                       </tr>
                     {% endfor %}
                   </tbody>
