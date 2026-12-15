@@ -3965,6 +3965,7 @@ def _ombalansering_fi_data() -> tuple[list[dict], dict[str, list[str]], list[dic
             "Matarkassa": _to_float(r.get("Kassa FI Matardepå")),
             "Position FI": _to_float(r.get("Position FI", 0)) or 0.0,
             "Att köpa": _to_float(r.get("Att köpa", 0)) or 0.0,
+            "FI-notering": str(r.get("FI-notering", "") or "").strip(),
         }
         for r in _build_fixed_income_context()["rows"]
         if (_to_float(r.get("Att köpa", 0)) or 0.0) > 3
@@ -4067,10 +4068,11 @@ def ombalansering_fi_innehav_export(innehav: str = ""):
                 "Kassa FI": round(r["Kassa FI"]),
                 "Matarkassa": round(r["Matarkassa"]) if r["Matarkassa"] is not None else None,
                 "Position FI": round(r["Position FI"]),
+                "FI-notering": r.get("FI-notering", ""),
             }
             for r in missing
         ],
-        columns=["Number", "Kund", "Kassa FI", "Matarkassa", "Position FI"],
+        columns=["Number", "Kund", "Kassa FI", "Matarkassa", "Position FI", "FI-notering"],
     )
     for df in (target_df, cash_df):
         df["Number"] = pd.to_numeric(df["Number"], errors="coerce").astype("Int64")

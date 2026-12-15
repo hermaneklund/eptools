@@ -88,7 +88,7 @@
               {% if missing %}
                 <div class="table-wrap">
                   <table>
-                    <thead><tr><th>Number</th><th>Kund</th><th>Kassa FI (matarkassa)</th><th>Position FI</th><th>Att köpa</th></tr></thead>
+                    <thead><tr><th>Number</th><th>Kund</th><th>Kassa FI (matarkassa)</th><th>Position FI</th><th>Att köpa</th><th>FI-notering</th></tr></thead>
                     <tbody>
                       {% for r in missing %}
                         <tr>
@@ -97,6 +97,7 @@
                           <td>{{ "{:,.0f}".format(r['Kassa FI']).replace(",", " ") }}{% if r['Matarkassa'] is not none %} ({{ "{:,.0f}".format(r['Matarkassa']).replace(",", " ") }}){% endif %}</td>
                           <td>{{ "{:,.0f}".format(r['Position FI']).replace(",", " ") }}</td>
                           <td>{{ "%.1f"|format(r['Att köpa']) }}</td>
+                          <td>{{ r['FI-notering'] }}</td>
                         </tr>
                       {% endfor %}
                     </tbody>
@@ -107,6 +108,7 @@
                         <td colspan="2"><strong>Summa</strong> ({{ missing|length }})</td>
                         <td><strong>{{ "{:,.0f}".format(kassa_sum).replace(",", " ") }}</strong></td>
                         <td><strong>{{ "{:,.0f}".format(pos_sum).replace(",", " ") }}</strong></td>
+                        <td></td>
                         <td></td>
                       </tr>
                     </tfoot>
