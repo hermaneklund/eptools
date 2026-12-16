@@ -1698,60 +1698,6 @@ def _write_corev_today(total_value: float) -> None:
         conn.commit()
 
 
-@app.post("/corev-data-backfill")
-async def corev_data_backfill(
-    request: Request,
-    backfill_file: UploadFile = File(default=None),
-):
-    """Backfill historical Berkshire Hathaway A (USD) values from a two-column
-    Date/Value file. Only updates corevdata rows that already exist (matched
-    by date); it never inserts new rows."""
-    referer = request.headers.get("referer") or "/core-varlden"
-    _ensure_corevdata_schema()
-    if backfill_file is None or not backfill_file.filename:
-        return RedirectResponse(url=referer, status_code=303)
-    content = await backfill_file.read()
-    if not content:
-        return RedirectResponse(url=referer, status_code=303)
-
-    try:
-        if backfill_file.filename.lower().endswith(".csv"):
-            df = pd.read_csv(BytesIO(content))
-        else:
-            df = pd.read_excel(BytesIO(content), engine="openpyxl")
-    except Exception:
-        return RedirectResponse(url=referer, status_code=303)
-
-    df.columns = [str(c).strip() for c in df.columns]
-    value_names = {"value", "värde", "close", "kurs", "brk-a", COREV_SECONDARY_INDEX.lower()}
-    value_names.update(c.lower() for c in _COREV_SECONDARY_INDEX_OLD)
-    date_col = next((c for c in df.columns if c.lower() in ("date", "datum")), None)
-    value_col = next((c for c in df.columns if c.lower() in value_names), None)
-    if date_col is None or value_col is None:
-        if len(df.columns) >= 2:
-            date_col, value_col = df.columns[0], df.columns[1]
-        else:
-            return RedirectResponse(url=referer, status_code=303)
-
-    dates = _parse_date_series(df[date_col])
-    values = pd.to_numeric(df[value_col], errors="coerce")
-
-    try:
-        with sqlite3.connect(DB_PATH) as conn:
-            for dt, val in zip(dates, values):
-                if pd.isna(dt) or pd.isna(val):
-                    continue
-                conn.execute(
-                    f'UPDATE corevdata SET "{COREV_SECONDARY_INDEX}" = ? WHERE DATE("Datum") = ?',
-                    (float(val), dt.strftime("%Y-%m-%d")),
-                )
-            conn.commit()
-    except Exception:
-        logging.getLogger("uvicorn.error").exception("[corev-data-backfill] update failed")
-
-    return RedirectResponse(url=referer, status_code=303)
-
-
 @app.post("/alt-data-add")
 async def alt_data_add(request: Request):
     form = await request.form()
